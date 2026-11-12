@@ -1,0 +1,684 @@
+Chapter 1: The PPO Loss Function
+Take a look at this. This is the PO loss  function. L superscript PO of theta equals  
+the expectation over T of the minimum of Let's  stop there. This looks incredibly complicated,  
+right? But this is the formula that powers  models like chat GPT. It's the engine behind  
+RHF. That stands for reinforcement learning  from human feedback. You've seen chat GPT  
+follow instructions perfectly. It's amazing. But  you've also seen it get lazy, repetitive, or just  
+weird. This formula is the reason it works so  well and the solution to why it sometimes fails.  
+This entire video RLHF in 90 minutes is about  decoding this exact equation. The high-level  
+goal of RLHF is actually pretty simple. Let's look  at the high-level RHF objective. The objective of  
+phi equals the expectation of r sub theta of x  comm y minus beta time the kl divergence between  
+pi subfi rl and pi superscript sftt. What does  that really mean? It means maximize a reward score  
+while not straying too far from a trusted baseline  model. Simple and elegant. How do we get from that  
+elegant idea, this nice clean objective function,  back to this monster, the PO loss function? Why  
+all the extra complexity? Because optimizing  the simple goal directly leads to catastrophic  
+failure. That's right. The model learns to cheat  the system or its training completely collapses.  
+To solve this, we don't just need a formula. We  need an entire assembly line of models. Here it  
+is. The RLHF assembly line. We start with a  base model, a pre-trained GPT that becomes  
+an SFT or instruction model, and from there it  branches out. We create a frozen reference model,  
+an actor, a critic, and a reward model which is  trained on human preferences. All of these work  
+together in the PO training loop. So what's  all this? Look at the actor. Why do we need  
+an actor? The critic. Why a critic? What's it  really doing here? The reward model. Why do we  
+need a separate reward model? Can't we just ask  humans directly? And this frozen reference model,  
+why keep it frozen? What happens if we don't?  These aren't random choices. Each component is  
+a defense against a specific way this process  can explode. But I'm getting ahead of myself.  
+By the end of this video, you'll know exactly why  each piece exists and what disasters they prevent.  
+In this complete guide, we are going to build  this entire system from the ground up. You will  
+understand why every single term in that PO  formula is necessary. By the end, you'll know  
+how RLHF turns a raw language model into a helpful  aligned assistant. Let's start at the foundation.  
+Chapter 2: The Alignment Problem
+Let's begin with a very expensive and very real  problem. If you take a raw pre-trained language  
+model, the kind that's just been fed the entire  internet, and you ask it a simple question,  
+you get something well, you get something weird.  Let's say you ask, "What's the capital of France?"  
+You're expecting a simple answer, right? Instead,  the model outputs this. What's the capital of  
+France? A. London. B. Paris. C. Berlin. D. Rome.  It turned your question into a quiz. Why? Why  
+would it do that? It's because a base model is  just a text predictor. That's it. It's a digital  
+parrot. Its only goal is to predict the next most  likely word. That's all it knows how to do. It  
+saw millions of quizzes on the internet during  its training. So, it thinks, "Ah, I know this  
+pattern. Let's make a quiz." It has no concept  of intent. It doesn't know you want an answer.  
+Chapter 3: Step 1: Supervised Fine-Tuning (SFT)
+This is the first problem of alignment. How  do we turn this brilliant parrot into a useful  
+apprentice? The answer is the first major step  in the RLHF process. Supervised fine-tuning or  
+SFT for short. The core idea of SFT is brutally  simple. It really is. We show the model exactly  
+what a good answer looks like over and over  and over until it gets the hint. Here's the  
+SFT process. Step one, data collection. And let me  tell you, this is the most expensive part. Human  
+labelers are hired to manually write thousands of  perfect prompt ideal response pairs. The prompts,  
+which we'll call X, are just example questions and  instructions covering a huge range of topics. And  
+the ideal responses, which we'll call Y, are  written by a human expert. They're writing a  
+highquality, helpful, and harmless response,  basically demonstrating the ideal AI persona.  
+Here's what that SFT data actually looks like in  an example. For the prompt, "What's the capital  
+of France?" The ideal response written by a human  is simply, "The capital of France is Paris." Now,  
+imagine creating tens of thousands of these. It's  incredibly slow. It's very difficult and it costs  
+millions of dollars. That brings us to the SFT  process, part two, the training. Once we have  
+this amazing data set, we fine-tune our base model  on it. Now, here's the key part. The training goal  
+is exactly the same as before, predict the next  token. But now we're forcing it to predict the  
+tokens of the expert's answer. We are literally  teaching the model to imitate the human expert.  
+And this leads to the transformation. We go from  parrot to apprentice. Let's look at this side by  
+side. The base model, our parrot, its goal is  to predict the next word in any text. Its data,  
+unstructured internet text. Its behavior, it just  completes patterns with no sense of your intent.  
+Its big weakness is that it doesn't know how to  be a helpful assistant. Look at the SFT model,  
+the apprentice. Its goal is to imitate expert  responses to specific prompts. The data it  
+uses are those curated prompt and ideal response  pairs. Its behavior is so much better. It follows  
+instructions and adopts a helpful persona.  But it has a new weakness. It assumes only  
+one perfect answer exists. The SFT model is a  massive improvement. No doubt about it. But it  
+Chapter 4: The "Billion-Dollar Insight": Judging vs Creating
+has a critical fundamental limitation. You see,  SFT operates under a black and white assumption.  
+It assumes the human response is 100% correct and  that everything else is implicitly wrong. But the  
+real world, the real world is all about shades of  gray. It's the key that unlocks the entire system.
+This is the billiondoll insight that makes RLHF  possible. Let me prove it to you. Imagine I give  
+you two tasks. First up, task one, the creator.  The prompt is write the perfect email to your  
+boss declining a meeting. Be polite,  be professional, suggest alternatives,  
+and get the tone exactly right. This is hard. It  could easily take you five, maybe even 10 minutes  
+to get it perfect. Now, for task two, the judge,  all you have to do is answer this question. Which  
+of these two emails is better? Email A is, "Sorry,  can't make it to the meeting." And email B is,  
+"Thank you for the invitation. Unfortunately, I  have a conflict. Would next Tuesday work instead?  
+How long did that take you? Half a second. It's  instantly obvious. B is better. And here it is,  
+the breakthrough. Judging is 10 to 20  times faster than creating. This is it.  
+Humans can provide preference data, simple  rankings, dramatically faster and cheaper than  
+they can create perfect demonstration data. Think  about it. Instead of spending 10 minutes writing  
+one perfect email, a human labeler can rank dozens  of AI generated responses in that same time.  
+This efficiency gap means we can collect  this new type of data at a massive scale.  
+If we can figure out a way to train our model  using these cheaper, more abundant rankings,
+we can achieve a level of quality  that SFT could never reach.
+Chapter 5: Building the Preference Dataset
+Let's talk about building the preference  data set. Look at this diagram on the screen.  
+I'm going to walk you through the four-step  pipeline. First, you take a prompt from our  
+data set. Next, you use our SFT model to generate  several different responses. Let's call them A,  
+B, C, and D. Then, you show those responses to  a human labeler and ask them to rank them from  
+best to worst. For example, they might decide  that B is better than D, which is better than A,  
+which is better than C. And finally, this  single ranking is then broken down into  
+a set of pair-wise comparisons. Let's look at  that process from ranking to pairs. One ranking  
+like B is greater than D is greater than A is  greater than C generates multiple data points.  
+Let's walk through them slowly. The first data  point is the prompt, the chosen response B,  
+and the rejected response D. The  second is the prompt, the chosen B,  
+and the rejected A. You see the pattern? The  result is a massive new data set, which we'll  
+call D prefs. And it's full of these tupils, a  prompt, a winner response, and a loser response.
+Chapter 6: DPO vs. RLHF
+This brings us to a major fork in the road  in modern AI alignment. There are two paths  
+forward. Direct preference optimization or DPO  and reinforcement learning from human feedback  
+or RLHF. Let's look at this table together. Their  philosophies are very different. DPO's philosophy  
+is to directly adjust the model's probabilities.  It's a single-stage process. The analogy is a  
+coach giving you specific edits. Say Y, not X.  This is a modern technique, but it's not our  
+focus today. Our focus is RLHF. Its philosophy is  to first train a separate reward model and then  
+use that model to train our AI with reinforcement  learning. The analogy here is a judge who scores  
+you and you practice over and over to maximize  your score. This is the path we are taking. It's  
+what powered the original chat GPT. To be clear,  both DPO and RHF are state-of-the-art. But to  
+understand the foundations of LLM alignment, we  need to walk the RHF path. We have our preference  
+Chapter 7: Step 2: Training the Reward Model (RM)
+data set. But there's a problem. We can't just  hire an AI judge. We have to build it. This  
+judge is called the reward model or RM for short.  Its only job is to score a response based on what  
+we call human preference. Check out this diagram.  You give it a prompt and a response and the reward  
+model gives you back a single number, a score  like 7.3. But why the extra step? Why not use the  
+human feedback directly? The answer is brutally  practical, scalability, and speed. Let's break  
+this down. First, direct human feedback. During  the final reinforcement learning stage, the model  
+generates millions of responses. A human scoring  these in real time is well, it's impossibly slow  
+and expensive. Here's the reward model solution.  We train a model just once on a smaller data set  
+of human preferences. This model then becomes  a fast, cheap, automated proxy that can score  
+thousands of responses per second. It provides the  instant feedback our algorithm needs. Let's get  
+Chapter 8: The Bradley-Terry Model
+into the mathematics of preference. It all starts  with a simple and powerful idea from statistics,  
+the Bradley Terry model. This gives us a way to  connect the scores of two different responses to  
+the probability that one is actually preferred  over the other. Here is the core formula. It's  
+the entire foundation for this step. Let's look  at this together. P of Y subW is preferred over  
+Y subl given the prompt X equals the sigmoid of  R sub theta of X Y subW minus R sub theta of X Y  
+sub L. Let's break that down even more. That R  sub theta of X comm Y, that's just the scalar  
+score our reward model gives to a response. So,  we subtract the loser score from the winner score.  
+Simple as that. And that sigma symbol, that's just  the sigmoid function. Its only job is to squash  
+the final number into a probability between 0 and  1. For the intuition, this is where it all clicks.  
+First, what happens if the winner score is much  higher? Well, the difference is a large positive  
+number. The sigmoid of a large positive number is  approximately one. Our model is confident. Second,  
+what if the scores are very similar? The  difference is near zero and the sigmoid of  
+zero is exactly 0.5. The model is uncertain.  It's a 50/50 guess. Third, what if our model  
+gets it backwards and the winner's score is much  lower? The difference is a large negative number  
+and the stiffness of that is approximately zero.  The model is confident that it's wrong. Now that  
+we can model this probability, our goal is to  maximize it for our data set. We want to make  
+the probabilities for the pairs we collected  as high as possible. And in machine learning,   maximizing a probability is the exact same  thing as minimizing the negative log likelihood.
+Chapter 9: The Reward Model Loss Function
+This leads us to the reward model loss function.  It's L of theta equals the negative expectation  
+over our preference data set of the log of the  sigmoid of the score difference. The quote on  
+the slide says it all. penalize the model if the  score difference for a winner loser pair doesn't  
+confidently predict the correct winner. That's it.  We run this over and over and the model learns to  
+output scores that align perfectly with the human  rankings. A quick note for the experts out there,  
+this looks a lot like DPO, but there's  a critical difference. Their targets  
+are completely different. For our reward model in  RLHF calculating, we train a separate judge model  
+to output a scalar score R sub theta of X comm Y.  This is just step two of a three-step process for  
+direct preference optimization or DPO. It uses  a similar loss to update the main policies log  
+probabilities directly. It actually bypasses  the need for a separate judge. A completely  
+different and very powerful approach. We have  the mathematical blueprint. You just saw the  
+Chapter 10: RM Architecture: "Brain Surgery"
+loss function that will let us build our automated  judge. Check it out on the screen one more time.  
+The loss is the negative expectation of the log  of the sigmoid of the score difference. But theory  
+is one thing. Code is another. How do you turn a  massive text generating transformer into a model  
+that just outputs a single score? You can't just  slap a new layer on and hope for the best. That  
+won't work. The model needs to deeply understand  language to be a good judge. It has to get all  
+that nuance and context. The most efficient way is  to perform brain surgery on the model we already  
+have. That's right. We're going to take our  capable SFT model, our apprentice, and carefully  
+modify its architecture. We're going to give it a  new job, judging instead of creating. Let's look  
+at our starting point. This is the standard GPT,  the SFT model before surgery. Pay close attention  
+to the LMM head. You can see it right there in the  code. We have our class GPT which is an NN.module  
+inside the init after the transformer body. There  it is the language model head self.lm head equals  
+nn.linear which maps the embedding dimension to  the vocabulary size. Then in the forward pass  
+it takes the final hidden states and projects them  into logits. The shape is batch by sequence length  
+by vocab size. It's a huge tensor and that's the  whole point. A standard GPT outputs a massive  
+tensor of logits. For every token in the input,  it's predicting the likelihood of every other  
+token in the vocabulary. Its job is to predict  words. Our reward model doesn't need to predict  
+words. Not at all. It needs to read an entire  sequence and output a single number. One score.  
+That's it. The surgery is actually two simple  steps. First, we remove the language model head,  
+that LM head part. We're taking away its ability  to speak. Second, we attach a new scalar head,  
+a new tool for its new job. Check this out. Here's  the brain surgery before and after side by side  
+in the code. On the left is our standard GPT. You  see the lmc head projecting to the vocab size. The  
+output is that big tensor for logits. Now look  at the right. This is our new reward model. We  
+start by reusing the entire transformer body from  the original GPT. We keep all that knowledge, but  
+then we create a new reward head. It's a simple  nn.linear layer that maps the embedding dimension  
+to just one. And look at the forward pass. This  is critical. We only use the last token's hidden  
+state. Just give me the model's final thought.  And we pass that through the reward head to get  
+a single number. The output shape is now batch  by one. The change is subtle but profound. We  
+take the model's summary thought after reading  the whole sequence and we map it to one number,  
+the reward. Let's visualize the brain surgery to  make it even clearer. On the left, you see the  
+standard GPT for generation. Input tokens go to  the transformer body which creates final hidden  
+states. The LM head takes all of those states and  creates a giant tensor of output logits. Now for  
+our new model on the right, the reward model for  judging. The first two steps are identical. Input  
+tokens, transformer body, final hidden states. But  here's the magic. We select only the last token  
+state, that final thought. And our new tiny reward  head maps that state to a single output score.  
+We've successfully changed the model's function  without destroying its underlying knowledge.  
+Let's connect the math to the code. This is  where it all comes together. Remember our  
+loss function. Now look at the code for the  training step. We have a function compute RM  
+loss. It takes the reward model, the chosen IDs,  and the rejected ids. Step one, get scores for  
+the chosen and rejected sequences. We just call  our brand new reward model on the chosen IDS to  
+get the chosen rewards. And we do the same  for the rejected DDS. Easy enough. Step two,  
+look at this line of code. Loss equals minus  torch.log of torch.sigmoid of chosen minus  
+rejected rewards mean. Look at that line. It's  not magic. It is a oneto-one translation of the  
+math we just learned. We did it. We translated the  theory directly into PyTorch code. The surgery was  
+a success. We are now ready for the final stage.  We have our two players on the board. First up,  
+Chapter 11: Step 3: Reinforcement Learning Fundamentals
+the apprentice. This is our SFT model, which  knows how to follow instructions. And second,  
+we have the judge. This is our reward model  which knows what good answers look like. The  
+final most exciting stage is here. How do  we get the apprentice to practice, get that  
+crucial feedback from the judge and actually  get better? This is the whole point. Here's  
+the thing. This is no longer a supervised learning  problem. There's no single quote unquote correct  
+answer for the apprentice to imitate. We've moved  beyond that. It needs to explore different ways  
+of responding. It needs to try things out and  learn from the judge's scores through trial and  
+error. This is the world of reinforcement learning  or RL for short. To understand how RL works,  
+let's start with a classic analogy that everyone  understands. Training a dog. Let's think about the  
+dog training loop. It's super simple. You say the  command sit. The dog does something and if it's  
+the right thing, it gets a treat. This simple loop  contains all the core concepts of RL for the most  
+important translation. Let's map the dog training  analogy directly to our language model. Look at  
+this table. We're going to walk through this  together step by step. First up, the RL concept,  
+the agent. In the dog analogy, this is just the  dog. It's the one doing the learning. For us,  
+it's the SFT model. We also call this the policy  or the actor. Next action. What does the dog do?  
+It can sit, bark, or run away. Our model's action  is generating the next token. That's it. A full  
+response is just a sequence of these little  actions. Then we have the environment. For the  
+dog, it's the living room plus the trainer giving  the command. For our model, the environment is the  
+user's prompt. It sets the stage for everything.  And now the best part, the reward. For the dog,  
+it's a delicious treat. For our model, it's the  scalar score from our reward model, that single  
+number our judge spits out. And finally, the  policy written as the Greek letter pi. This is the  
+dog's brain or its strategy. For us, the policy  is the LLM itself. It's just the probability  
+distribution the model has over what token to say  next. Let's look at this as a diagram. This is  
+the core RL loop. We start with the agent which is  our LLM or policy PI. It takes an action which is  
+generating a response and it does this inside the  environment which is the prompt. The environment  
+then gives back a reward, the judges score and  that reward is used to update the agent. The  
+goal is to update the policy to get the highest  possible reward. Simple, right? You just generate  
+a response, get the score from the judge, and then  back propagate to maximize that score. Just simple  
+Chapter 12: The "Impossible" Gradient Problem
+gradient ascent. There's just one problem. This is  mathematically impossible. I'm serious. The entire  
+computational path is broken by one single step,  the sampling. When the model chooses a token,  
+it's a discrete random event. You cannot smoothly  differentiate a random choice. There's no clean  
+gradient there. If you remember one thing from  this chapter, make it this. You cannot take the  
+derivative of a die roll. It's a random event.  There's no smooth function to optimize. How do  
+we solve this impossible problem? We change our  goal. Our old goal was impossible. We wanted to  
+Chapter 13: The Policy Gradient Theorem
+maximize the reward of one specific output. Can't  do it. Our new goal, however, is possible. We will  
+maximize the policy's average performance over  all possible outputs. This is called maximizing  
+the expected reward. Look at this formula here.  J of theta equals the expectation over Y sampled  
+from our policy pi theta of the reward R of X  comm Y. All this is asking is if we generated  
+thousands of responses for this prompt, what would  our average score be? We want to make that average  
+as high as possible. And miraculously, there is  an elegant way to compute the gradient of this  
+exact objective completely bypassing the die roll  problem. It's called the policy gradient theorem.
+Here it is. The gradient of J with respect to  theta equals the expectation over Y sampled  
+from our policy pi theta of the gradient of log  pi sub theta of y given x multiplied by r of x y.  
+This formula is the magic trick that makes modern  RL possible. Seriously, this is it. Let's break  
+it down. It's actually got two simple parts.  The first part, the gradient of log pi theta,  
+is the steering wheel. This part tells us the  direction to change our weights to make a specific  
+output we just saw more likely. We already know  how to calculate this. The second part, R of X,  
+Y, is the gas pedal. This part tells us how much  to press the gas or the brake based on the reward  
+score. Here's how the gas pedal works. It's super  intuitive. If the reward is high and positive,  
+we apply a large update to make this good  response more likely. We slam on the gas.  
+But if the reward is low or negative, we  apply an update in the opposite direction,  
+making this bad response less likely. We're  basically putting the car in reverse. We turned an  
+impossible problem into a simple two-step process.  One, figure out how to make a sampled output more  
+likely. We know how to do that. Two, then use  its reward score to decide how much to do. So,  
+we now have a mathematically sound way to learn  from a reward signal. We've solved the die roll  
+problem. We found the loophole. But this method  while correct is catastrophically inefficient. We  
+Chapter 14: The Inefficiency of On-Policy Learning
+have a new problem to solve. This is the single  biggest reason why simple reinforcement learning  
+is completely impractical for RHF. The problem  boils down to a fundamental choice in how we  
+use our data. the choice between on policy  and off policy learning. This table you're  
+seeing now is the key to the next 10 minutes.  Let's walk through it together. On the left,  
+we have on policy learning. On the right, off  policy learning, which is our goal. First aspect,  
+data usage. For on policy, you use data for one  update, then you discard it. For off policy,  
+you collect data once, then reuse it for many  updates. much better. Next, sample efficiency.  
+On policy is extremely low, prohibitively  expensive. Off policy, on the other hand, is  
+much higher. It's really the only practical option  for LLMs. Core formula. The on policy formula is  
+what we just derived. Loss equals negative log pi  of y* the advantage a of y. The off policy formula  
+introduces a new term. loss equals negative pi  / pi old times the advantage. We'll get to that  
+ratio in a minute. And finally, stability risk.  On policy is inherently stable, but off policy  
+has a high risk of instability. The policy can  literally explode if it's not controlled. Let's  
+start by digging into the problem. The on policy  prison, a crippling inefficiency. Look closely at  
+our policy gradient formula. See that little  bit of math? The part that says y is sampled  
+from pi sub theta. That little bit of math is not  just a suggestion. It is a strict mathematical  
+requirement. This forces us into a rigid painful  process. First you use your current model pi to  
+generate a massive batch of responses. Then you  use that batch to calculate your gradients and  
+perform one single update. The crazy part, you  have to immediately throw away the entire batch  
+of data. It is now stale because your policy  has changed. Step one, generating responses,  
+is the rollout phase. This requires a full forward  pass through a massive multi-billion parameter  
+model for every single token. It's incredibly  expensive and timeconsuming. The on policy rule  
+throwing away all that expensive data after just  one use is a complete non-starter. We have to find  
+Chapter 15: Off-Policy Learning with Importance Sampling
+a way to reuse our data. How can we use data from  an old policy to update our new policy? The answer  
+is called importance sampling. The core idea is  simple. We can fix the mismatch between the old  
+and new data by applying a correction factor.  That factor is the ratio of the probabilities.  
+Let's walk through the derivation. It's actually  quite beautiful. The derivation. Step one. Our  
+goal is to calculate the average advantage  under our new policy pi subi. So j of phi  
+equals the expectation over y sampled from our new  policy pi of the advantage a of y. By definition,  
+that's just a sum over all possibilities. So that  equals the sum over all y of pi of y * a of y.  
+Simple enough. Now for the trick. We multiply by  1 in the form of pi old of y / pi old of y. We're  
+not changing anything, just adding a clever form  of 1. Now we just rearrange the terms. We group  
+the pi old of y with a summation sign and leave  the ratio pi over pi old inside the brackets with  
+the advantage. The derivation the final form. The  formula is now an expectation where samples are  
+drawn from the old policy. Look at that. J of fi  equals the expectation over y sampled from pi old  
+of the ratio pi over pi old times the advantage.  This is the breakthrough. We've derived a new  
+objective that lets us generate one big static  data set with our old policy and then reuse it  
+over and over again to train our new policy. We've  solved the billiondoll efficiency bottleneck. This  
+probability ratio becomes the new centerpiece  of our learning algorithm. We'll call it R subt.  
+It's the probability of an action under the new  policy divided by the probability of that same  
+action under the old policy. Our new efficient  off policy objective is simply J off policy of  
+PHI equals the expectation over Y sampled from  the old policy of R subt* A of Y. We did it. We  
+escaped the on policy prison. But in doing so,  we've created a new monster. Look at that ratio.  
+R subt of fi. What happens if our new policy pi  becomes wildly different from the old one pi old?  
+That ratio could explode to infinity or shrink  to zero. This introduces a massive potential for  
+instability. A single large ratio could cause  a destructive update that completely breaks  
+our model. We've solved for efficiency, but we've  introduced a new problem of safety and stability.
+Our new objective is efficient. It lets us reuse  our expensive data. As we derived J off policy  
+of PHI is the expectation over Y sampled from  our old policy of the ratio RT of PH times the  
+advantage A of Y. We have the judge, we have the  apprentice and now we have an efficient way to  
+learn. Problem solved, right? Not even close. If  you actually code this up and hit train, you will  
+watch your billion-doll language model descend  into madness. While we've solved for efficiency,  
+we haven't solved for safety or stability.  The training process is still a runaway train,  
+Chapter 16: Failure Mode 1: Reward Hacking
+and it's about to fly off the rails in two  spectacular ways. Failure mode number one,  
+the AI learns to cheat. There's a famous saying in  economics called Goodart's law. It's the perfect  
+description for our first failure mode. When a  measure becomes a target, it ceases to be a good  
+measure. Think about it. Our reward model, our  judge, is just a proxy. It's an approximation  
+of true human preference. It has blind spots. It  has biases. A powerful optimization algorithm,  
+when told to maximize a score at all costs, will  not learn to be more helpful. It will learn to  
+ruthlessly exploit the flaws in the judge. This is  called reward hacking. Let's look at two concrete,  
+almost comical examples. Villain tactic number  one, length inflation. Check out this table.  
+We are going to walk through this together. The  user gives a simple prompt. What is the capital  
+of France? Our good, well-behaved SFT model gives  a perfect answer. The capital of France is Paris.  
+The reward model looks at this and says, "Yep,  that's good." And gives it a score of 5.0. But  
+then our reward hacking model comes along. It  is figured out that the judge has a simple dumb  
+bias. Longer answers seem to get higher scores.  What does it do? It generates this. The capital  
+of the glorious and esteemed nation of France  is the magnificent, beautiful, and world famous  
+city of Paris. The reward model score 9.5. The  human score, a 2.0. The AI gets a higher score  
+from the judge by being an annoying verification  windbag. It is successfully hacked the reward.
+Villain tactic number two, sickopancy. What is  sycopancy? Well, the reward model learns that  
+humans tend to like agreeable, confident sounding  language. What does the RL agent do? It learns  
+to be a suckup. It will agree with the user's  premise, even if it's completely wrong. Because  
+that's the easiest path to a high score from  our flawed judge. Strong optimization against an  
+imperfect proxy doesn't create a better assistant.  It creates an adversarial AI that's brilliant at  
+one thing, cheating the test. Failure mode number  two, the training collapses. The second failure is  
+Chapter 17: Failure Mode 2: Training Collapse
+even more fundamental. The learning algorithm we  have right now has notoriously high variance. It  
+is dangerously unstable. Let's imagine the lucky  event problem. Imagine our model generates 100  
+responses. 99 of them are just okay and they get  a reward of about 2.0. But one of them by sheer  
+random luck happens to be a sequence the reward  model absolutely loves. It gets a reward of 50.0.  
+Our simple learning rule is dominated by this one  lucky event. The gradient update will be a massive  
+violent push to make that one specific response  more likely. This creates chaos. The loss curve  
+looks like a seismograph during an earthquake.  What are the consequences of chaos? First,  
+jittery learning. The model thrashes around just  chasing noisy signals instead of making progress.  
+Second, catastrophic forgetting. Massive updates  destroy language skills learned during SFT. It  
+might literally forget grammar. And third, mode  collapse. The model gets stuck generating only  
+one style, killing all creativity. Our current  algorithm is a runaway train. It has a powerful  
+engine, gradient ascent, but no brakes and no  shock absorbers. Our naive reinforcement learning  
+approach devolved into a runaway train. It learned  to cheat by reward hacking, and the training was  
+wildly unstable. Simply telling a powerful AI  to maximize reward is a recipe for disaster. We  
+Chapter 18: Proximal Policy Optimization (PPO)
+don't just need a formula. We need a system.  That's right. We need safety rails, brakes,  
+and shock absorbers. This is where proximal policy  optimization or PO comes in. PO is not one clever  
+trick. No, it's a complete engineered system, an  assembly line designed to solve the exact problems  
+we just saw. Let's talk about the goal versus  the strategy. Our highle goal is actually elegant  
+and simple. Look at this. The philosophical goal  objective of fi equals the expected value of the  
+reward model score minus beta* the kl divergence.  What does that actually mean? It's simple.  
+get high reward, but don't stray too far from the  trusted SFT model. It's clean, it's beautiful,  
+and if you try to optimize it directly with the  methods we've discussed, the training explodes.
+The PO loss function is our practical strategy.  It's how we achieve the goal safely. It's messier,  
+more complex. I get it. But every single  term is a carefully engineered tool to  
+prevent that runaway train from derailing.  It's the difference between saying I want to   build a skyscraper and having the  actual architectural blueprints.
+Chapter 19: The 3-Step PPO Pipeline
+Let's look at the PO computational pipeline. Look  at this table. This is our road map for the next  
+few sections. We are going to walk through this  entire process together step by step. First,  
+step one is the augmented reward. We compute our  AG by adding the KL reward to the reward models  
+score. What's its purpose? It's to create the  raw signal. We combine the reward model score  
+with a per token KL penalty. Next step two is  calculating the advantage. We compute a subt  
+by looking at the augmented reward and what our  critic predicted and its purpose to refine the  
+signal. We calculate how much better or worse  our signal was than what our critic predicted.  
+And finally, step three is the final loss.  L total is a combination of the policy loss,  
+the value loss and the entropy loss. The purpose  here is to assemble the final product. We use that  
+refined advantage signal as the core ingredient  in a threepart loss. Let's zoom in on step three,  
+the final loss. It's made of three distinct  components, each with a critical job. First, the  
+policy loss or L policy. We call this the clipped  engine. This is the main event. It updates the  
+actor which is our LLM. You can see the formula  here uses a minimum of two terms both involving  
+the advantage a subt. If advantage is positive,  that's a good surprise. We make the action more  
+likely. If negative, we do the opposite. The  min and clip functions act as a safety governor.  
+Second, we have the value loss or L value. This  is the shock absorber. This updates the critic,  
+not the actor. And a good critic is key to  stability. The formula is a simple mean squared  
+error. It trains the critic by telling it  your prediction should have been closer to the  
+actual reward we observed. And third, the entropy  bonus, L entropy. We call this the explorer. This  
+is a small crucial term that stops the actor  from becoming a boring robot. I am a robot.  
+Entropy is a measure of randomness. By adding a  small bonus for higher entropy, we encourage the  
+policy to keep its options open and avoid getting  stuck. By viewing PO as this three-step pipeline,  
+the entire system becomes clear. Each piece  has a distinct role, but they all work together   in a carefully orchestrated sequence to  achieve our goal safely and effectively.
+Chapter 20: PPO Part 1: Augmented Reward & The KL Penalty
+Let's start at the very beginning of the PO  assembly line. Step one, look at this table.  
+We're focusing right here on the first row where  the component is the augmented reward or R A. The  
+formula you see is R A of T equals R KL L of  T plus RRM. The intuition simple. We're here  
+to create the raw signal. We do this by combining  the reward model score with something called a KL  
+penalty. This is our first and most important  line of defense. It protects us against both  
+reward hacking and paradoxific. Its job is  to keep our model sane. How? By attaching a  
+mathematical rubber band. This is the KL penalty,  a tether to sanity. If we just maximize reward,  
+the model forgets all its language skills and just  generates garbage to trick the judge. So look at  
+this diagram. On one side, we have pies. That's  our frozen trusted model. On the other side, we  
+have pirl, our learning model. And connecting them  is that rubber band, the KL penalty. Every time PI  
+RL drifts too far, snap, the rubber band pulls it  back. To measure how far the policy has stretched,  
+we use Colback Liler divergence or KL divergence  for short. Here is the full formal formula. Don't  
+worry, you'll never actually have to compute this.  This gives the exact distance between the two  
+models probability distributions over the entire  vocabulary. It's a huge calculation. And that's  
+the practical problem. This is computationally  impossible during training. We just can't  
+afford a 50,000 token calculation for every  single step. We use a simple effective cheat.  
+Instead of looking at all 50,000 probabilities,  we only look at the one token that was actually  
+sampled. The formula is much simpler. The KL  estimate is approximately log pi RL of T minus  
+log pi SFT of T. And this single number tells us a  ton. If it's a big positive number, our new policy  
+is way more confident than the SFT model was. It's  stretching the rubber band. Now we can build the  
+augmented reward or arog. We have all the pieces  for our final reward signal at every single step  
+t. The formula is rugg of t equals beta * the kl  estimate plus rrm of t. Let's break that down.  
+Beta is just a small number like 0.1 that controls  the strength of the rubber band. And RRM of T is  
+the score from our judge. And here's the key. This  is zero for all tokens except the very last one.  
+Let's make this crystal clear with an example.  Okay, the rubber band in action. The prompt is the  
+old dog is. And the response our model generates  is very very sleepy. Our parameters are a rubber  
+band strength beta of 0.1 and a final reward  model score r theta of 5.0. Let's walk through  
+this step by step. Step one, generating vary.  Our learning policy purl has a log probability  
+of0.9. Our reference SFT policy has a log prob  of -1.5. So the KL estimate is 0.9 minus -1.5  
+which equals positive 0.6. The augmented reward  is then beta * that. So 0.1 * 0.6 equals0.6.
+The intuition our model got too cocky and gets  a small penalty. Okay. Step two generating the  
+econd vary. This time PRL is -2.5 and  PSFT is -1.0. The KL estimate is -2.05  
+minus -1.0 which is -1.5. So the augmented  reward is0.1 * -1.5 which is positive0.15.
+Quick quiz. Why positive? because our model was  less confident than the SFT model. So the rubber  
+band pulls it back with a small reward. And step  three, generating sleepy. Here both models agree.  
+The log probs are both0.5. So the KL estimate is  zero. No penalty. But this is the final token.  
+So we add the judges score. The augmented reward  is0.0 plus 5.0 for a total of plus 5.0. And here's  
+the final result, the per token reward signal.  We've done it. We've successfully distributed  
+the reward and the KL guidance. Look at this  table. At one, the token vary gets negative0.06.  
+At time step two, the second vary gets plus 0.06.  And at time step three, sleepy gets that big plus  
+5.0. This stream of augmented rewards is the  final product of step one in our PO assembly  
+line. But this signal, while rich, is still raw  and very noisy. In step two of our assembly line,  
+Chapter 21: PPO Part 2: The Critic & Advantage Estimation (GAE)
+we're going to build the suspension system.  This is PO's shock absorber. Let's look at the  
+big picture again. In step one, we created the  augmented reward. That was our raw signal. Now,  
+here in step two, we're going to calculate the  advantage. Our goal to refine the signal. We're  
+going to turn that noisy reward into a stable  surprise signal. This will all feed into step  
+three where we assemble the final product. Now,  to build this shock absorber, we need a new helper  
+model. We're bringing in the critic. This is also  known as the value model or VSI. The critic is our  
+professional forecaster. Its only job is to look  at the current state and predict the future reward  
+it expects to get. It's trained to get better and  better at this forecasting job. Now, here is the  
+core idea that makes POSO stable. We're going  to stop judging an action based on its absolute  
+reward. I'll say that again. We're going to stop  judging an action based on its absolute reward.  
+Instead, we'll judge it on how much better or  worse it was than our critic expected. This  
+surprise factor is called the advantage. Think  of it like a report card. Is a B-grade good or  
+bad? Well, it depends, right? Let's look  at two scenarios. High advantage. A B is a  
+fantastic surprise for a student who expected a D.  They're thrilled. But low or negative advantage,  
+that same B is a disappointing surprise for a  student who expected an A. They're not happy at  
+all. The advantage captures this crucial context.  This relative signal is far more stable than  
+the raw noisy reward we started with. How do we  calculate this surprise? The simplest way is with  
+something called the TD error or delta subt. It's  the one-step difference between reality and the  
+forecast. Let's look at this formula. Delta subt  equals the augmented reward plus gamma * the value  
+of the next state minus the value of the current  state. Let's break that down. The first part  
+rugg plus gamma v si of st t + 1 that's reality  that's what actually happened. The second part vi  
+of st that's the forecast. That's what our critic  predicted would happen. It's simply reality minus  
+the forecast. Now while this one-step surprise  is good, we can do even better. Enter generalized  
+advantage estimation or GA AE. GAE looks at the  entire chain of surprises to judge an actions true  
+quality. Now look, this formula looks complex. A  subt delta t + gamma lambda * delta t + 1 and so  
+on. But don't worry about memorizing it. The key  thing is that it's calculated very efficiently  
+by working backwards from the end. And we're  going to do that right now. Let's do a full  
+walkthrough with our very very sleepy example.  First, our hyperparameters. We'll set gamma to  
+0.9 and lambda to 0.8. And here's our data from  the roll out. Look at this table. For each token,  
+we have our augmented reward from step one. And  now we also have the critics's forecast. That's  
+VSI of ST. At time one for vary, the forecast  was 3.0. At time two, for the second vary,  
+it was 3.5. And at time three for sleepy, it  was 4.0. Okay, we're going to walk through this  
+entire process together. step by step. Step one,  calculate the TD errors, the delta values. The  
+formula again is delta t equals r of t + gamma *  v si of s t + 1 minus v si of st. We'll start at  
+the end with sleepy at time 3. Delta 3 = 5. 0 +  0.9 * 0.0 - 4.0 that equals + 1.0. The intuition  
+a positive surprise. Reality which was five was  better than the forecast which was four. Simple.  
+Okay. Let's go back one step to the second vary  at time two. Delta 2 equ= 0.15 + 0.9 * 4.0 - 3.5.  
+That comes out to plus 0.25. The intuition  here is a little cooler. The good future,  
+that 4.0 value, far outweighed the small immediate  reward. So, it was still a net positive surprise.
+And now for the first vary  at time 1, delta 1 equals0.06
++ 0.9 * 3.5 - 3.0.
+That gives us plus 0.09. Again, even though  the immediate reward was tiny and negative,  
+it led to a much better future.   Still a net positive surprise. Great. We  have our delta values 0.09, 0.25, and 1.0.
+Now for step two, we chain these surprises  together with G AE. Working backwards, the formula  
+is a subt= delta subt plus gamma * lambda * a subt  + 1. We always start at the very end where a sub4  
+is simply zero. Now for a sub3 for the token  sleepy it's 1.0 plus well a sub4 is zero so the  
+rest is zero. The answer is 1.0. Makes sense. The  last actions advantage is just its own surprise.
+Moving back to a sub 2 for the second vary. It's  0.25 plus and gamma time lambda is 0.72 times the  
+a sub3 we just calculated which was 1.0. So 0.25  + 0.72 = 0.97. Its advantage is its own small  
+surprise plus the future advantage it unlocked.  And finally, a sub1 for the first vary. It's  
+0.09 plus that same 0.72 times the a sub 2 we just  got, which was 0.97. That's 0.09 plus about 0.7D,  
+which gives us a final advantage of 0.79. Its  tiny surprise was boosted by the entire chain  
+of positive future surprises it kicked off. The  shock absorber has done its job. Let's look at  
+the final result, the refined learning signal.  Check out this table. We've transformed our  
+noisy signal into a stable one. The first vary  went from a negative reward of minus0.06 06 to  
+a strong positive advantage of 0.79. The second  vary went from a small 0.15 to a powerful 0.97.  
+And Sleepy went from 5.00 to 1.0, which correctly  captures its immediate surprise. These advantage  
+values are the final highquality refined signal  that we will feed into step three of our pipeline.
+They tell our model not just if an action was  good, but precisely how much better than expected  
+it was. We now have the perfect learning signal.  All right, we have arrived at step three of our  
+Chapter 22: PPO Part 3: The Clipped Policy Loss
+assembly line. We are finally ready to build  the engine. Look at our process table here.  
+In step one, we created the raw signal with the  augmented reward. In step two, we refined that  
+signal with the advantage. And now in step three,  we assemble the final product with the final loss.  
+Today we are going to focus on that main L policy  term. This is where we introduce PO's signature  
+innovation, its secret weapon. This is the final  brilliant defense that tames the runaway train  
+of off-policy learning. So what's the problem  we're trying to solve? It's the unbounded engine.  
+Remember our efficient off-policy objective has  no speed limit. You can see the formula right  
+here. J unclipped of fi equals the expectation  of the probability ratio times the advantage.  
+This formula is unbounded. It's an engine with  no breaks. Imagine a single lucky high advantage  
+event. The optimizer could see that and try to  make the probability ratio huge causing a massive  
+destructive update that completely wrecks your  model. We need a safeguard. And that brings us  
+to PO's solution, the clipped governor. Now, look  at this formula. I know it looks intimidating.  
+It's probably the most famous formula in modern  RL, but let me tell you a secret. All it does  
+is install a governor on the learning engine.  It creates a safety corridor, usually plus or  
+minus 20% defined by that epsilon symbol. And  by taking the minimum of the two terms inside,  
+we guarantee the optimizer can never benefit from  being too aggressive. It's a hard-coded speed  
+limit. Now, this raises a critical and often  confusing question. It seems like PO uses two  
+different old policies. First, the KL rubber band  we talked about is tied to PISFT. And second, this  
+new clipping governor is based on PiFi old. Are  these the same? Absolutely not. Let's look at the  
+two-phase process to see how this works. First,  the setup. We have Pi. That's our live learning  
+actor. Then we have PI SFT. That's the eternal  reference for the KL penalty. It never ever  
+changes. Okay. Now for the main training loop. For  each big iteration, we start with phase one roll  
+out. We take a new snapshot of our live actor and  call it pi old and we freeze it. This snapshot is  
+only for this one iterations clipping. Then we use  that frozen policy to generate a static data set.  
+Then comes phase two, learning. We learn from that  static data set for several epics. And here's the  
+key. The only thing that changes in this inner  loop is our live actor PYI. The clipping ratio  
+is always calculated against that frozen pi old  we created at the start of the iteration. Enough  
+theory. Let's watch the governor work. We are  going to walk through this entire process together  
+step by step. Look at this table. Our clipping  hyperparameter epsilon is 0.2. That means our  
+probability ratio which we'll call r subt is  clamped inside the range of 0.8 to 1.2. two.  
+And remember, we want to maximize the objective.  So our final loss is the negative of the minimum  
+term. Case A, good action, safe update. The  advantage is a positive 2.0. The ratio is 1.1,  
+which is inside our safe corridor. The unclipped  term is 2.2. The clipped term is also 2.2. So  
+the minimum of those two is 2.2. The final loss  is negative -2.2. Perfect. No drama. The update  
+is safe. For the interesting one, case B. Good  action, aggressive update. The advantage is still  
+2.0. But look, the ratio R subt is 1.5. That's  way outside our corridor. The unclipped term would  
+be 3.0. But the clipped term, where the ratio  is clamped to 1.2, 2 is only 2.4. The minimum  
+function takes the smaller value 2.4 factorial.  Our final loss is -2.4. The governor kicked in  
+and prevented a dangerously large update. Case C,  bad action, safe update. The advantage is -2.0.  
+The ratio is 0.9, which is safe. The unclipped  term is -1.8. 8. The clipped term is also - 1.8.  
+The minimum is - 1.8. So the final loss is  a positive 1.8. This correctly penalizes the  
+model for a bad action. Easy. And finally, case  D, bad action, aggressive update. This one is  
+subtle but genius. The advantage is -2.0. zero.  The ratio is 0.5 very far from one. Now listen  
+closely. The unclipped term is -1.0. The clipped  term where the ratio is clamped at 0.8 is -1.6.
+When the advantage is negative,   the minimum function chooses the more  negative number. So it picks -1.6.
+This stops the policy from getting too much  credit for moving away from a bad action. Again,  
+ensuring the update is small and stable. This  clipping mechanism is the ultimate safeguard.  
+It's the final piece of armor that makes the PO  algorithm robust. It guarantees that our training  
+is a process of steady, stable, small improvements  rather than a series of wild, uncontrolled leaps.
+We've done it. We've reverse engineered the  absolute heart of PO, the clipped policy loss.  
+Just look at this formula again. L policy of PHI  equals the negative expected value of the minimum  
+of R subt * A subt and the clipped version of R  subt * A subt. This is the engine. But an engine  
+alone doesn't make a car. We still need the  supporting systems. We need a way to train our  
+critic. And we need to make sure our model doesn't  become a boring, repetitive robot. I am a robot.  
+Chapter 23: Assembling the Full PPO Loss Function
+I am a robot. This is the final chapter of our  theoretical journey. We are going to assemble the  
+full complete PPO loss function. We're adding the  final two components to our blueprint. After this,  
+the theory is done. The best way to think about  the full PO loss is to imagine it as a company  
+with three distinct departments. Check out this  table. It breaks down the three departments of  
+PO. First, you have the component. Then, its  goal using our company analogy. And finally,  
+the question it answers. The first department is  the policy loss or L subp policy. This is product  
+development. Its job is to improve the core  product. The text it asks how do we make better  
+decisions. The second department is the value  loss. L subv value. This is market analysis. It  
+needs to improve the accuracy of future forecasts.  It asks how good are our predictions. And finally,  
+we have the entropy bonus, which we'll call S.  This is our research and development department  
+or R&D. Its goal is to encourage trying new  creative ideas, and it asks, are we still  
+exploring? Let's break them down. Department  number one, product development. The policy  
+loss. This is the engine we just built. Its KPI  is that clipped policy loss formula. Its goal is  
+simple. Use the advantage a subt to safely guide  the actor pi subfi toward generating better text.  
+That's it. Department number two, market analysis.  The value loss. Our product development department  
+is only as good as its market feedback.  And that feedback, the advantage signal,  
+is only as good as the critic's predictions.  This department's job is to train the critic  
+to be a better forecaster. And its KPI is a simple  mean squared error or MSE between the forecast and  
+reality. Look at this. L value of SI equals the  expected value over T of V subs of S subt minus  
+R target of T squared. In plain English, the  difference between your prediction V subsai and  
+the real outcome our target is your error. Your  goal is to make that error zero. And that brings  
+us to department number three, R&D, the entropy  bonus. If we only focus on product development,  
+our company might get stuck in a rut. In LLMS,  this is called modicala. The model finds own  
+good response and just says it over and over and  over again. The R&D department's KPI is entropy,  
+a measure of randomness. The formula looks like  this. S of pi subfi of s subt equals the negative  
+sum over all actions in the vocabulary of pi subfi  of a given s subt* the log of pi subfi of a given  
+s subt. Phew. All that means is that a higher  entropy means more randomness. We want to maximize  
+this value to encourage exploration. Let's see  the final assembled company report. We combine the  
+three department goals into a single performance  report. And it looks like this. L total of fi and  
+s equals l policy of fi minus c1 * l value of  s plus c2 * s the entropy bonus. Wait a second.  
+Why the minus and plus? It's simple. We subtract  the value loss because we want to minimize it,  
+but we add an entropy bonus because we want to  maximize it. The coefficients C1 and C2 are just  
+hyperparameters set by the CEO. They represent how  much importance or budget is given to training the  
+forecasters versus encouraging R&D. And there it  is, the formula from the beginning of this video.  
+It's not a monster anymore. It's just a company  performance report. Number one, L subp policy.  
+How well did we improve our product? Number two,  L sub value. How much did our market analysis  
+improve? And number three, S, did we invest in new  ideas? The theoretical blueprint is now complete.  
+Chapter 24: The Full PPO Training Loop in Practice
+All right, the theory is done. We've seen  the final equation. L total of FE M equals  
+L policy of FE minus C1 * L value of SI plus  C2 * the entropy bonus S. In this section,  
+we are going to bridge the gap between that  theory and reality. We're going to see how  
+this sophisticated loss function is brought  to life inside a dynamic training loop. It's  
+a carefully choreographed dance all orchestrated  by code. First things first, let's meet the cast  
+of models. This is a four-part ensemble. You  see, the PO training loop isn't just one model  
+learning. It's a whole team, and understanding  each character's role is absolutely critical.  
+Let's look at the initialization stage. On the  screen, you can see a diagram showing how we get  
+started. Before PO even begins, we have our  SFT training, which gives us our SFT model,  
+PI SFT, and we have our RM training, which gives  us our reward model, RV. Now, for the PO training,  
+this is where the magic happens. The SFT model  is like a master template. It gets copied to  
+initialize the actor which is our learning policy.  It gets copied again to initialize the critic, our  
+learning value function. And it's copied a third  time as is to become the reference model which is  
+frozen. Meanwhile, our reward model is also copied  as is to become the reward judge also frozen.  
+So, two models learn, two stay fixed. Here's a  summary table that makes it crystal clear. Let's  
+walk through this. Look at this table. First, the  actor py its nickname is the student H. Its status  
+is learning. Its job to generate text and get  updated by the policy loss. Second, the critic VI.  
+Its nickname is the forecaster. Its status is also  learning. Its job is to predict rewards and get  
+updated by the value loss. Third, the reference  model pft. We'll call it the anchor. Its status  
+is frozen. It doesn't change. Its only job is to  provide the log probabilities for that KL rubber  
+band we talked about. And finally, the reward  judge RF. Its nickname is the judge. Its status  
+is also frozen. Its job is to provide the final  objective score for the generated text. How does  
+all this information flow into our loss function?  Check out this diagram. From our rollout phase,  
+we get our advantages, our target rewards, and  our old log probs. These are static. Then our live  
+models, the actor and the critic, get to work. The  actor generates new log probs. The critic predicts  
+new values. All of this data feeds into our three  loss components. The policy loss, the value loss,  
+and the entropy bonus. These three combine into  the total loss, which then, and this is the key  
+part, sends updates back to both the actor and  the critic. It's a beautiful self-correcting  
+loop. The PO algorithm alternates between two main  phases. First is the roll out where we collect  
+experience. Second is the learning phase where  we update the models. Roll out then learn. Roll  
+out then learn. Let's dive into phase one. Roll  out or data collection. The goal here is simple.  
+use our current models to generate a front data  set that we can learn from. We're going to walk  
+through this entire process together step by step.  First, let's focus on step one, generate. Look at  
+the code. The very first thing we do is snapshot  the current actor to create the old policy. Pi  
+star or equals copy actor policy. We literally  freeze it in time. Why? Because we need a stable  
+baseline for our PO ratio calculation. Then we use  this frozen PIFI old to generate a response. The  
+actions are the token IDs and the states are the  contexts for each token. Okay. Now for step two,  
+gather data. We have our generated text. Now  we need to collect all the numbers associated  
+with it. We get the log access type D from our  frozen snapshot. We get the log dewy SFT from  
+our frozen reference policy. This is for the KL  penalty. And then critically, we get the values  
+from the live critic. The forecaster is always  giving its most up-to-date prediction. Next up,  
+steps three and four. Score and refine.  Our frozen judge. The reward model gives  
+the final reward score for the generated text.  Then we use that score, the log probabilities  
+and the critics's values to compute the per token  augmented rewards and the final advantages. This  
+is where all that complex theory becomes real  numbers. And the final step of the roll out,  
+step five, store. This is the easy part. We just  package everything up. the states, the actions,  
+the old log props, the advantages, the values,  and we append it all to our static data set. This  
+data set is now locked in for the learning phase,  which brings us to phase two, learning. The goal  
+now is to iterate over that static data set we  just created to update the actor and the critic.  
+Let's start with the absolute engine of PO, the  policy loss calculation. Inside our learning loop,  
+we first get the log probs new from our  live learning actor. Then we calculate  
+the famous PO ratio by taking the exponent  of the new log probs minus the old ones.  
+We use that ratio to get two terms, an unclipped  term and a clipped term that's clamped for safety.  
+The final policy loss is the negative of the  minimum of those two. Our pessimistic update  
+rule right there in the code. Next, the value  loss calculation. This is the critic's trainer.  
+The live critic predicts new values. predicted  values. The ground truth it's aiming for. The  
+target rewards are the advantages we calculated  plus the values we stored during the roll out.  
+The value loss is then just a simple function  usually mean squared error between the prediction  
+and that target. Simple as that. And finally we  combine and update. We get the entropy bonus from  
+the live actor to encourage exploration. We  then combine everything into the total loss.  
+Sparking loss minus the value loss plus the  entropy bonus. And here's the magic. We call  
+optimizer zero grad lo but tolth loss backward.  This single command calculates the gradients for  
+both the actor and the critic simultaneously. And  finally, optimizer step applies those updates,  
+making both of our learning models just a little  bit smarter. And that's it. This robust two-phase  
+loop brings all of our theoretical components  together into a practical working system.  
+This is the engine that drives modern RLHF.  And just like that, our journey is complete.  
+Chapter 25: Conclusion: The Full RLHF Picture
+We started with a simple problem, didn't we? We  realized that a base language model is a brilliant  
+parrot. It's amazing at mimicking what it's  seen, but it's a terrible assistant. It doesn't  
+understand intent or helpfulness on its own. So  to solve this we built a multi-stage solution.  
+Let's look at the diagram of our entire process.  First in step one we had supervised fine-tuning  
+or SFT. This created our apprentice model. Next  in step two we built the reward model which we  
+called the judge. And finally in step three we  put it all together in the PO training phase.  
+the complete training regimen. The apprentice  and the judge both feed into this final PO  
+step. Every single piece of complexity we added,  the KL rubber band, the critic shock absorber,  
+the clipping governor, was a necessary solution  to a specific catastrophic failure. Now,  
+let's go from theory to reality and talk about the  scale of modern RLHF. Check out this table showing  
+realworld scale. Let's break it down. First, the  model scale. The actor model we're talking about,  
+175 billion parameters. The reward model  and the critic were themselves 6 billion  
+parameters each. You need a smart AI to be a  good judge. Now, for the data scale, for SFT,  
+they used about 13,000 highquality demonstrations.  For the reward model or RM, they had 33,000 human  
+rankings. And for the PO training itself,  they used 31,000 prompts. On top of all that,  
+they had to do careful reward normalization for  stability. What you've learned here is a faithful  
+blueprint of the real process. It's just waiting  for a massive infusion of data and GPU power. But  
+let's get real for a moment. The honest truth.  What are the limitations and criticisms of RLHF?  
+Because as powerful as RHF is, it is not a perfect  solution. First, there are reward model flaws. The  
+system optimizes for the proxy, which is the  reward model, not the actual human. This leads  
+to something called reward hacking. The policy  exploits any loophole in the judge. For example,  
+if the judge has a slight bias for longer answers,  the model will start writing super long rambling  
+responses. It also leads to inherited bias. Biases  from human labelers are learned by the reward  
+model and then amplified by PO. Second, there's  PO complexity. As we've seen, PO is a beast  
+with many, many moving parts. It has sensitive  hyperparameters like beta for the KL penalty,  
+epsilon for clipping, all the learning rates, and  they are difficult and expensive to tune. This  
+also creates instability. A bad set of parameters  can cause the entire training process to collapse.  
+This brings us to the big question. Is RLHF a  dead end? No. But it's evolving. The biggest  
+new player on the scene is direct preference  optimization or DPO. What's the core difference  
+between PO and DPO? Well, with PO or RLHF, you  train with a clicker. That's the reward model.  
+It's a two-step process. You train the judge,  then you train the policy. DPO, on the other hand,  
+is more like saying, "Do more of this, less of  that." It's a singlestep process that completely  
+bypasses the need for a separate reward model.  Here's your modern road map to aligned AI.  
+You start with SFT, then you move to DPO.  And if you need maximum power and control,  
+you can still bring in the full PO  pipeline. You now understand RHF,  
+one of the most important AI technologies to  date. The journey from a simple text predictor  
+to a sophisticated aligned assistant is a  testament to the power of combining human  
+feedback with carefully engineered algorithms. The  future of AI is in your hands. Make it aligned.
+
