@@ -18,6 +18,14 @@ def softmax(scores):
     return [e / total for e in exps]
 
 
+def sigmoid(z):
+    """Squash one logit (log-odds) into a probability: 1 / (1 + e^-z). The inverse of logit."""
+    if z >= 0:                                  # positive z: e^-z is small, so this form can't overflow
+        return 1 / (1 + math.exp(-z))           # the textbook formula
+    e = math.exp(z)                             # negative z: e^z is small, so compute that instead
+    return e / (1 + e)                          # same value, rewritten (multiply top and bottom by e^z)
+
+
 def cross_entropy(p_correct):
     """Surprise: negative natural log of the probability assigned to the right answer."""
     return -math.log(p_correct)
