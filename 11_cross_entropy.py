@@ -18,6 +18,13 @@ def softmax(scores):
     return [e / total for e in exps]
 
 
+def log_softmax(scores):
+    """log(softmax(scores)) computed directly: log p_i = z_i - log(sum_j e^z_j). Never takes log(0)."""
+    m = max(scores)                             # same stability trick: shift so the biggest exponent is e^0
+    log_total = m + math.log(sum(math.exp(s - m) for s in scores))  # "log-sum-exp" of the scores, done safely
+    return [s - log_total for s in scores]      # log of a ratio = difference of logs, so no division and no log
+
+
 def sigmoid(z):
     """Squash one logit (log-odds) into a probability: 1 / (1 + e^-z). The inverse of logit."""
     if z >= 0:                                  # positive z: e^-z is small, so this form can't overflow
@@ -78,3 +85,24 @@ for step in range(4):
     print(f"  step {step}: p(mat) = {probs[correct]:.1%}, loss = {cross_entropy(probs[correct]):.4f}")
     grads = [p - (1 if i == correct else 0) for i, p in enumerate(probs)]
     logits = [z - lr * g for z, g in zip(logits, grads)]
+
+# ---------------------------------------------------------------------------
+# Log of softmax: cross-entropy straight from the logits.
+#     loss = -log(softmax(z)[correct]) = -(z_correct - logsumexp(z))
+# Same number, but computed without ever forming a probability that could round to 0.
+# This is why PyTorch's F.cross_entropy takes raw logits (it calls log_softmax internally).
+# ---------------------------------------------------------------------------
+logits = [3.2, 1.3, -2.1]                       # reset to the original scores
+print("\nlog(softmax) vs log_softmax on normal logits:")
+for t, a, b in zip(tokens, [math.log(p) for p in softmax(logits)], log_softmax(logits)):
+    print(f"  {t:<5} log(softmax) {a:+.4f}   log_softmax {b:+.4f}")  # identical up to rounding
+print(f"  loss for 'mat' = -log_softmax[mat] = {-log_softmax(logits)[correct]:.4f}")
+
+extreme = [0.0, 1000.0]                         # model is absurdly confident in the WRONG token (index 1)
+print("\nExtreme logits [0, 1000], correct token is index 0:")
+print(f"  softmax gives p = {softmax(extreme)[0]}  (e^-1000 underflows to exactly 0)")
+try:
+    cross_entropy(softmax(extreme)[0])          # -log(0) -> math domain error
+except ValueError as err:
+    print(f"  -log(softmax) fails: {err}")
+print(f"  -log_softmax       = {-log_softmax(extreme)[0]:.1f}  (finite, correct, and still has a gradient)")
