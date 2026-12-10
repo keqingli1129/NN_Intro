@@ -1,0 +1,329 @@
+Chapter 1: 5D parallelism: Five ways to cut the workload
+Training frontier AI models requires thousands of GPUs working together.
+They split the work four ways: along the width dimension, the sequence context dimension, the pipeline dimension, and the batch dimension.
+Here, we have 16,384 GPUs. That's how Meta trained Llama 3 405B.
+Together with expert parallelism for mixture-of-experts models, we have 5D parallelism.
+Each one divides the training workload along a unique axis, each with its own trade-offs.
+Chapter 2: Recap: data parallelism and ZeRO
+In the last video, we discussed ZeRO for data parallelism. To see why this isn't enough, let's quickly recap.
+When we train a model, we need to store the model’s states in GPU memory. Here, the width of every block is the number of parameters.
+During training, we store 16-bit weights and gradients—2 bytes per parameter each—along with FP32 master weights for mixed precision training, and Adam’s momentum and variance, 4 bytes each.
+Naive data parallelism copies the states onto every GPU, then splits a batch of data, giving each GPU its own data slice.
+Each GPU computes gradients on its own mini-batch, so the gradients differ across GPUs.
+Therefore, before updating the weights, we must synchronize the gradients across all GPUs.
+Specifically, we divide each gradient into four slices and use reduce-scatter to send the first slice to GPU one,
+the second slice to GPU two, and so on, where the received slices are averaged.
+Next, we use all-gather to distribute each averaged slice back to every GPU, ensuring all GPUs have the complete updated gradients.
+Yet, each GPU must still hold everything: 16 bytes per parameter, of which 12 bytes are for optimizer states.
+For Llama 3 405B, that's 6.5 terabytes per copy. That requires more than eighty 80-gigabyte GPUs!
+So ZeRO removes that redundancy in three stages.
+Stage 1 shards the optimizer states: each GPU only keeps a quarter. Let's start with GPU one.
+It gathers gradient slices from the others, averages them, and updates only its quarter of the weights.
+Same for all the other GPUs.
+We then use an all-gather to broadcast the updated weights to every GPU. Stage 2 goes further by sharding the gradients as well.
+As the backward pass produces each slice, it is immediately reduced to its owner and then freed from all other GPUs.
+Both stages require the same communication as plain data parallelism. Stage 3 also shards the model weights themselves.
+For instance, consider a model with four layers, where each GPU owns one layer's weights.
+In the forward pass, GPU 1 broadcasts layer one's weights to the other GPUs.
+This lets every GPU compute layer one on its own mini-batch, then free the borrowed weights.
+Similarly, GPU 2 broadcasts layer two's weights; every GPU computes on its mini-batch, then frees the borrowed copies.
+The same process repeats for layer three, and layer four.
+The backward pass runs in reverse, and we need the weights all over again.
+So GPU 4 broadcasts layer four once more. Each GPU computes its local gradient for layer four, then frees the borrowed weights.
+We then reduce-scatter the gradients onto the owner, GPU 4, where they are averaged, and are freed everywhere else.
+Now, let's look at layer three. We gather GPU 3's weights.
+Each GPU computes its local gradient, frees the weights, and reduces the gradients onto GPU 3.
+The same goes with layer two for GPU 2 and layer one for GPU 1.
+Finally, each owner updates its own layer's weights with its optimizer states.
+This requires one and a half times more communication, but the advantage is that the model state held by each GPU shrinks as we add more GPUs.
+But, this is just one way to partition the work along one axis. Let's visualize this with a sequence of eight tokens.
+Chapter 3: The work cube: tokens × sequences × layers
+The model processes the input sequence through its four layers. And a batch holds many sequences, here four sequences.
+Every block in this cube is one token, of one sequence, at one layer.
+During the forward pass, an activation is computed at every position—each one is a vector of d-model values.
+These activations are required again during the backward pass.
+The whole cube represents all the work to compute and memory to store. Data parallelism cuts this cube along the batch.
+Each GPU processes its own set of sequences, runs every layer on them. As a result, every GPU needs the weights for all layers.
+With ZeRO-3, each GPU holds only a quarter of every layer's weights.
+To run a layer, it gathers the remaining weights from the other three GPUs—one owner at a time— computes with the full set, and then frees the borrowed copies.
+Then the same for layer two, layer three, and layer four.
+Chapter 4: Three limits of data parallelism
+However, this partitioning has three key limitations. First, the batch. It can't cut finer than one sequence.
+Llama 3 is trained with a global batch of 2,048 sequences, each 8,192 tokens long.
+When we spread the batch across 16,384 GPUs, eight GPUs would have to share each sequence, but data parallelism cannot split a sequence.
+Furthermore, simply growing the batch isn't a solution.
+Once the batch size passes the critical threshold, increasing it further yields diminishing returns, as training steps decrease only marginally.
+Second, activations.
+ZeRO removes redundant copies, but each GPU must still store all activations for its sequences—one set per layer.
+These activations grow with the sequence length: one sequence of 131 thousand tokens in Llama 3 405B
+needs 4.3 gigabytes per layer, in 16-bit numbers, just for each layer's input.
+Across its 126 layers, that's 541 gigabytes—more than six 80-gigabyte GPUs can store —for a single sequence.
+And aside from the layer inputs, everything the backward pass keeps amounts to 17 times as much. Third, communication.
+Every step, ZeRO-3 moves the whole model over the network three times.
+First, it gathers the weights for the forward pass. Each GPU’s quarter is broadcast to the other three, used, and then released.
+Then it gathers them again for the backward pass.
+Finally, we reduce-scatter the gradients: each owner collects its slice from the other three and averages them.
+Now, let's see what happens when we keep the global batch fixed and add more GPUs.
+Each GPU has less computation to do, but still needs to gather the full set of weights for every layer.
+As a result, communication time dominates, causing GPUs to sit idle waiting for data.
+Doubling the GPUs without increasing the batch makes ZeRO-3 less efficient.
+In contrast, Megatron found adding model parallelism improved per-GPU speed by 70 percent.
+So we need to cut the work along its other axes.
+Within each layer, we can split the computation along multiple axes: the width, the tokens, the layers, and the experts.
+Chapter 5: Tensor parallelism: column-linear and row-linear
+Let's start with the first limitation: data parallelism cannot split a single sequence. We process a sequence through all layers.
+These attention and MLP layers mostly consist of linear transformations with their own weights.
+Tensor parallelism splits this work inside each layer, across its width dimension. Let's look at a linear layer as an example.
+Here, we multiply the activations X by a weight matrix W, giving the output Y equals X times W.
+We can split the weight matrix W in two ways: by columns or by rows. The first way is by columns.
+This is called column-linear: we split the weight matrix W into W one C and W two C, side by side.
+Each GPU keeps the whole input activation X and computes X times its own block of weights.
+We then form the full output by concatenating the output columns with an all-gather operation. This costs half an activation in each direction.
+The second way is by rows.
+This is called row-linear: we split the weight matrix W into W one R on top of W two R, and split the input activations X to match.
+Each GPU keeps the matching part of the input activations and computes a full-width partial product.
+We then use an all-reduce to add the two partial products, so both GPUs hold the full-width output Y.
+This costs one whole activation in each direction. Now, let's look at the MLP layer.
+Chapter 6: The MLP and attention: one all-reduce each
+It multiplies the input activations X by a first matrix, A, applies a non-linear activation function, GeLU, and then multiplies by a second matrix, B, giving the output.
+We face the same two options for splitting each matrix—by rows or by columns. But, the order matters.
+If we split A by rows first, each GPU computes a partial result that must be summed before the GeLU activation is applied.
+This is because the GeLU of a sum is not equal to the sum of GeLUs, so this approach would require an additional all-reduce operation.
+Therefore, we split A by columns instead: each GPU takes half of the hidden features, with no communication required.
+Since GeLU works on each number independently, each GPU can apply it to its own half. Next, consider B.
+If we split the weight matrix B by columns, every GPU would need the whole output Y, so we would have to gather it first.
+Therefore, we split B by rows: each GPU's half of Y meets its own half of B, so Y does not need to be gathered.
+For instance, suppose GPU 1 computes five and one, and GPU 2 computes two and four.
+We then sum the two partial results with a single all-reduce operation, delivering the result to both GPUs.
+By applying decomposition across columns first, then rows, we need only one all-reduce for the whole MLP layer.
+The backward pass mirrors this process.
+Where the forward pass copied the input activations, the backward pass all-reduces its gradient.
+Where the forward pass summed the partial outputs, the backward pass simply copies. Attention layers are split in the same way.
+The query, key, and value projections are split by columns, so each GPU handles some of the heads.
+The output projection is split by rows, synchronized with another all-reduce.
+Consequently, the number of heads determines the maximum tensor-parallel size.
+Llama 3 405B has 128 query heads but only eight key-value heads.
+With tensor parallelism set to eight, each GPU receives precisely one key-value head.
+If you increase the tensor-parallel size beyond eight, the key-value heads must be replicated and kept synchronized across GPUs.
+However, every layer requires two all-reduces in the forward pass and two in the backward pass, each as large as the activations.
+That's about eight b s h numbers per GPU, per layer, where b is the batch size, s is the sequence length, and h is the hidden size.
+Moreover, these all-reduces sit on the critical path: the next block waits for the sum, so this traffic is hard to hide behind computation.
+That's why tensor parallelism typically stays inside one server, where eight GPUs share fast NVLink connections.
+In Megatron's experiments on 64 GPUs, a tensor-parallel size of 8 was fastest.
+Beyond that, the all-reduces cross servers, and throughput drops. As a result, tensor parallelism does not require increasing the batch size.
+Each GPU stores only its portion of the weights, gradients, and optimizer states.
+Chapter 7: Sequence parallelism
+However, let's look at the activations between the blocks. Inside the split MLP and attention, each GPU keeps only its part.
+But layer norm and dropout are element-wise operations: each number is processed independently.
+Their activations are copied in full on every GPU.
+Therefore, sequence parallelism splits these element-wise steps along the sequence. Each GPU keeps its own tokens, with all their features.
+Before the tensor-parallel block, we use an all-gather to assemble the full sequence.
+Inside the block, the column split leaves each GPU h over t features for every token.
+After the row split, instead of an all-reduce, we use a reduce-scatter to sum the partial results and hand each GPU its own chunk of tokens again.
+Since an all-reduce is a reduce-scatter plus an all-gather, this sends the same amount of data: two of each per layer.
+With this setup, every activation is divided by the number of GPUs.
+In the backward pass, the roles of the all-gather and reduce-scatter swap: the all-gather becomes a reduce-scatter, and the reduce-scatter becomes an all-gather.
+But, there is one catch.
+Each GPU now normalizes different tokens, so the layer norm's weight gradients differ across GPUs.
+Therefore, they need a small all-reduce, just as in data parallelism.
+Since its gather and scatter operations are still on the critical path, sequence parallelism also stays inside one server.
+However, a long sequence could still outgrow one server, causing the rest to spill over.
+Context parallelism solves this by splitting the sequence across servers.
+Similarly, a large model could still outgrow one server, causing its weights to spill over as well.
+Pipeline parallelism solves this by splitting the layers, and the weights go with them.
+Chapter 8: Context parallelism: long sequences across servers
+Let's now tackle the challenge of training with a long sequence. At 131 thousand tokens, even when split eight ways by tensor and sequence parallelism, the layer inputs still take 68 gigabytes per GPU.
+Moreover, attention's computation grows with the square of the sequence length.
+Recomputing activations during the backward pass alone is insufficient to address this issue.
+It must still store these layer inputs, which adds roughly 30 percent more computation.
+Therefore, context parallelism splits the sequence across GPUs in every layer.
+Most of a layer is local to each token, such as the MLP and the norms.
+And since the weights aren't split, there is no tensor-style communication.
+As in data parallelism, we use an all-reduce to synchronize the weight gradients at the end of each step.
+The exception is attention, where each query needs the keys and values of every earlier token.
+Chapter 9: Ring attention, online softmax and zig-zag
+To handle this, ring attention arranges the GPUs in a ring.
+At each step, every GPU sends the keys and values it holds to the next GPU, without waiting.
+Meanwhile, it attends its own queries, then receives the next block from the previous GPU, and repeats.
+But, how can we compute softmax when each GPU only sees one block at a time?
+Like FlashAttention, each GPU keeps a running maximum and sum.
+By combining these values, we can compute the softmax over all of a query's scores exactly with online softmax.
+For instance, suppose one query scores 1 and 3 on the first block, and 2 and 0 on the second.
+The first block's maximum is 3, but the second block's maximum is only 2.
+So we scale the second block's sum by e to the minus 1, and add the two sums together.
+This allows us to compute exactly the softmax over all four scores.
+After four steps, every query has seen every key, and each transfer has overlapped with computation.
+This approach is effective as long as computing a block takes longer than sending it.
+Indeed, the computation scales with the square of the block's length squared, while the data transfer increases only linearly. With this characteristic, unlike tensor parallelism, context parallelism can span servers.
+However, with a causal mask, the work is uneven: GPU 1's queries only need the first block, while GPU 4's queries need all four.
+To fix this, zig-zag ring attention cuts the sequence into twice as many chunks and gives each GPU one early chunk and one late chunk.
+For example, GPU 1 takes chunks 1 and 8, GPU 2 takes 2 and 7, and so on.
+This way, every GPU computes nine blocks, the same amount of work as before.
+Alternatively, the keys and values can be all-gathered at once.
+This is simpler, but it holds every block in memory, while the ring holds only one extra block at a time.
+Llama 3 uses the all-gather approach, with the same early-and-late pairing.
+Its long-context stage used context parallelism of sixteen, with 8,192 tokens on each of sixteen servers.
+Each of those chunks is split again by tensor parallelism across its server's eight GPUs.
+Gathering is efficient in this case: with grouped-query attention, the keys and values are each only one-sixteenth the size of the queries.
+All-gathering also simplifies handling alternative attention masks—like document masks.
+So with tensor parallelism of 8 and context parallelism of 16, that sequence's 541 gigabytes of layer inputs
+shrink to about 4.2 gigabytes per GPU, at the cost of passing keys and values around.
+But, what if the model itself is too big for one server?
+Chapter 10: Pipeline parallelism 1: the naive schedule and GPipe
+Let’s circle back to the work cube: eight tokens, four sequences, and four layers. To split the model itself, we cut it along its layers axis.
+This is called pipeline parallelism. We give each GPU one layer, so it stores only its own layer's weights.
+A batch enters GPU 1, which computes layer one and sends its output up to GPU 2.
+Then GPU 3 computes layer three, and GPU 4 computes the last layer.
+The backward pass then comes back down, GPU by GPU, to GPU 1. Now, we can visualize the work as a pipeline.
+The backward pass takes about twice as long as the forward pass.
+However, each GPU is active for only a quarter of the time, spending the remainder waiting idly.
+This idle time is called a bubble.
+Let's track the idle rate, the share of time a GPU waits. Here, the naive scheduling strategy gives an idle rate of 75 percent.
+To fix this, we split the batch into microbatches.
+As soon as GPU 1 passes microbatch one upward, it immediately begins processing microbatch two.
+This schedule is called GPipe: all forward passes first, then all backward passes.
+The pipeline fills up, runs at full capacity for a period, and then drains with the backward passes.
+The bubble that remains is the number of stages minus one, divided by the number of microbatches, as a fraction of the compute time. With four stages
+and eight microbatches, the idle time amounts to three-eighths of the total compute.
+In other words, the idle rate is 27 percent. With thirty-two microbatches, it drops below ten percent.
+However, the batch size constrains the number of microbatches: for example, Llama 3 assigns only 16 sequences to each pipeline stage per step.
+Moreover, GPU 1 must keep the activations of all eight microbatches until their backward passes arrive.
+Chapter 11: Pipeline parallelism 2: 1F1B and interleaved stages
+To address this, the one-forward-one-backward schedule, also called PipeDream-Flush, starts each backward pass as early as possible, and then alternates between the two.
+The idle rate stays at 27 percent, but now the number of microbatches per GPU is constrained by the number of stages.
+Each GPU now holds at most four microbatches, which leaves room for more microbatches per GPU.
+Passing four microbatches, each through a quarter of the layers, requires storing the same amount of activations as a single microbatch would
+if there were no pipeline. Between GPUs, the pipeline sends one b·s·h activation per microbatch, and its gradient back, only to one neighbor.
+In contrast, tensor parallelism transfers several times more data through every layer.
+As a result, pipelines scale gracefully across servers.
+In Hugging Face's Ultra-Scale Playbook, going from 8 to 16 GPUs cost pipeline parallelism 14 percent of its throughput, compared to about 43 percent for tensor parallelism.
+But, we still have a bubble of 27 percent. To shrink the bubble further, we interleave the stages. With eight layers on four GPUs,
+GPU 1 takes layers 1 and 5, GPU 2 takes 2 and 6, and so on.
+Now, a microbatch loops through the GPUs twice.
+Each piece of work is half as long, so the pipeline fills and drains twice as fast.
+In other words, the bubble is divided by the number of chunks per GPU. With two chunks, the bubble is three sixteenths of the compute, so we have an idle rate of 16 percent.
+But, the cost is that there are twice as many communications between GPUs.
+The scheduler must also decide whether to prioritize completing the earliest microbatches first—known as depth-first—or initiating new ones as soon as possible—called breadth-first.
+Llama 3 uses interleaved one-forward-one-backward, with a tunable priority between depth-first and breadth-first.
+To maintain balance across stages, we remove one layer from both the first and last stages, since they include the embedding and output layers.
+Chapter 12: Pipeline parallelism 3: Zero-bubble and DualPipe
+Still, a bubble remains. To remove it, let's look inside one layer. In the forward pass, the layer
+computed the output y from the input x times the weights W: y equals x W.
+In the backward pass, the gradient of that output, that is, the derivative of the loss with respect to y, arrives. First,
+the layer sends input gradients B, the derivative with respect to x, to the layer below, because it is on the critical path.
+But, the derivative with respect to the weights can wait until the optimizer step, so we can move this update into a bubble.
+This idea is called zero bubble.
+By splitting the backward pass in two, and moving the non-urgent weight gradient update into a bubble, we can fill the idle gaps.
+Applied to one-forward-one-backward, it shrinks the bubble to a third, giving an idle rate of eleven percent.
+A second variant, zero bubble two, would remove the bubble entirely, but it holds about twice as many activations.
+DeepSeek-V3's DualPipe gets close in another way: microbatches enter from both ends of the pipeline at once.
+Each GPU runs one stage of both streams, so one stream's work fills the other's gaps.
+This leads to an idle rate of 4 percent.
+The trade-off is that each GPU now has to keep two stages' weights. From the naive pipeline to DualPipe, the idle rate fell from 75 percent to 4.
+DualPipe has another advantage.
+Within each pair of forward and backward chunks, it hides one microbatch's expert all-to-all communication behind the other's computation.
+Chapter 13: Expert parallelism: mixture of experts and all-to-all
+This all-to-all operation comes from the last axis: mixture-of-experts models, or MoE for short.
+Consider an MLP with two inputs, two outputs, and 32 hidden states in between.
+Instead of one MLP, an MoE layer has many experts. Here, we group the same hidden states in fours to make eight small MLPs.
+Each small MLP is one expert: E1 through E8. A router sends each token to only a few of these experts.
+For instance, DeepSeek-V3 has 256 routed experts per layer and picks eight for each token.
+While it has 671 billion parameters, only 37 billion are active for each token.
+However, all 671 billion parameters must still live somewhere, even though each token uses only a small subset of experts.
+Therefore, expert parallelism shards the experts across GPUs: here, two per GPU.
+Each GPU holds its own tokens, but a token's experts may live on other GPUs.
+So we use an all-to-all operation to send every token to the GPUs that hold its experts.
+The experts compute, and a second all-to-all brings the results back home.
+Compared with tensor parallelism, each expert keeps whole weight matrices, so the matrix multiplications stay large, and only the routed tokens move.
+However, all-to-all communication is irregular, and a popular expert can receive far more tokens than the others.
+DeepSeek-V3 balances the load with a bias on each expert's routing score.
+The bias is decreased when an expert is overloaded and increased when it is underutilized.
+DeepSeek-V3 also limits each token to experts on at most four servers, capping how much of the all-to-all crosses the slow network.
+The tokens on each GPU come from data parallelism.
+Attention runs data-parallel, and the same GPUs regroup by expert for the MoE layers.
+On 2,048 GPUs, DeepSeek-V3 used 64-way expert parallelism across eight servers, 16-way pipeline parallelism, and ZeRO-1 data parallelism.
+It does not use tensor parallelism at all, because its memory savings made it unnecessary. That makes five cuts.
+But, how do these cuts fit together? Each of the five cuts splits a different dimension of the work.
+Chapter 14: Pipeline vs ZeRO-3
+Data parallelism splits the batch, tensor parallelism the hidden feature dimension, context parallelism
+the sequence, pipeline parallelism the layers, and expert parallelism the experts.
+Two of these cuts are easy to confuse.
+Pipeline parallelism and ZeRO-3 both split the weights across GPUs, and both work through the model layer by layer.
+But a ZeRO-3 GPU stores a fraction of every layer and moves weights.
+In contrast, a pipeline GPU stores whole layers and moves activations.
+ZeRO-3 prefers large microbatches and long sequences to hide its communication, while pipelines prefer many microbatches to hide their bubble.
+They can be combined, but they rarely are.
+ZeRO-3 would gather the weights again for every microbatch, which only pays off with a much bigger batch.
+On the other hand, ZeRO-1 and ZeRO-2 pair easily with pipelines, as in DeepSeek-V3. Tensor parallelism complements both.
+Each cut also has its own scope inside a layer. Tensor and sequence parallelism touch every part of the layer.
+Context parallelism communicates only in attention. Expert parallelism touches only the MoE layers.
+Pipelines and ZeRO don't care what is inside a layer, though pipeline stages must be balanced.
+No single approach is a silver bullet; effective training runs thoughtfully combine several. But, which ones go where?
+Chapter 15: Communication cost and the network hierarchy
+Each of the five parallelism strategies comes with its own communication cost.
+Tensor parallelism waits on all-reduces in every layer. Expert parallelism exchanges tokens in every MoE layer.
+And context parallelism passes keys and values in every layer.
+Pipeline parallelism sends once per microbatch, only to a neighbor. And data parallelism synchronizes only once per step.
+We can thoughtfully combine them by leveraging the hierarchy of the network to minimize the total communication cost.
+Inside a server, eight GPUs talk over NVLink at 450 gigabytes per second in each direction. Between servers,
+each GPU gets only about 50 gigabytes per second: nine times less.
+This is why it’s best to place the most communication-intensive split at the innermost level.
+Chapter 16: Llama 3's 16,384-GPU layout
+Llama 3 orders the cuts as tensor, context, pipeline, and data, from the inside out.
+Tensor parallelism of eight fills one server. Context parallelism of sixteen spans sixteen servers.
+Pipeline parallelism of sixteen stacks sixteen of those groups.
+Finally, data parallelism of eight, sharded with FSDP, goes outermost.
+It keeps each layer's gathered weights after the forward pass, so the backward pass doesn't need to gather them again.
+It also prefetches weights and reduces gradients in the background, so it tolerates the slowest links. Together, this gives us 16,384 GPUs.
+In the 8,192-token stage, the sequences were short enough that no context parallelism was needed.
+So Llama 3 used 128-way data parallelism instead.
+On 16,384 GPUs, the two stages sustained 380 to 400 teraflops per GPU, or 38 to 41 percent of peak.
+So, how would you choose a layout for your own model?
+Chapter 17: The cheatsheet: three steps to your own layout
+The Ultra-Scale Playbook boils all of this down to a cheatsheet with three steps. Step 1: fit a training step in memory.
+With plenty of GPUs, a model under ten billion parameters can use a single technique across eight GPUs: tensor parallelism, or ZeRO-3 with full activation recomputation.
+For models between ten and a hundred billion parameters, one server isn't enough.
+In this case, combine tensor parallelism of eight with pipeline parallelism, or with ZeRO-3, or use ZeRO-3 alone.
+From about 512 GPUs, ZeRO-3's communication starts to cost more than it hides.
+So, combine data parallelism with tensor or pipeline parallelism.
+From about 1,024 GPUs, a recommended setup is tensor parallelism of eight, with ZeRO-2 data parallelism and pipeline parallelism.
+For long contexts, add context parallelism across servers, and for mixture-of-experts models, add expert parallelism.
+With few GPUs, save memory with full activation recomputation and gradient accumulation.
+Step 2: reach the target global batch size, usually four to sixty million tokens.
+In tokens, the global batch is the microbatch size, times the gradient-accumulation steps, times the data-parallel size, times the sequence length.
+For example, Llama 3's main stage uses 16 sequences per data-parallel rank, times 128 ranks, times 8,192 tokens, for about 16 million tokens.
+What if the batch is too small?
+We can scale up data or context parallelism, or accumulate more gradients. Too large?
+Trade data or context parallelism for the other kinds. Step 3: optimize throughput.
+There is no general recipe here, so we need to experiment to find the best combination.
+We can scale tensor parallelism up to the server size to shrink the other kinds.
+Increase data parallelism with ZeRO-3, while keeping the target batch size.
+Switch to pipeline parallelism when data parallelism's communication becomes the bottleneck.
+Finally, tune the microbatch size to balance batch size, model size, and computation against communication.
+To make these trade-offs, the Playbook's table describes each strategy by five properties: batch size, memory,
+computation, communication, and what that communication overlaps with.
+Data parallelism grows the global batch and shrinks each GPU's microbatch, along with its activations and computation.
+Its gradient all-reduce overlaps with the backward pass.
+ZeRO-1 divides the FP32 weights and optimizer states, and swaps the all-reduce for a reduce-scatter plus an all-gather of the updated weights.
+ZeRO-2 further divides the gradients, freeing the slices a GPU doesn't own once they're sent.
+ZeRO-3 also divides the 16-bit weights, which are gathered for every layer while the neighboring layer computes.
+Tensor parallelism leaves the batch alone, but divides everything from weights to activations, and the computation.
+Its four collectives per layer overlap only with the next tensor-parallel region.
+Pipeline parallelism needs many accumulation steps and divides the model states by stage.
+Its communication—sending activations to neighboring stages—overlaps with processing the next microbatch.
+Context parallelism prefers long sequences and divides activations and computation. It hides its key and value passing behind attention.
+Expert parallelism grows the batch like data parallelism and divides the experts and their computation.
+It overlaps its all-to-all with the MoE block. Two formulas tie it all together.
+Peak memory per GPU is the 16-bit weights, the FP32 weights, the gradients, here in FP32, the optimizer states, and the activations, each divided by its own parallel degrees.
+And the compute per step is about six operations per parameter, per token: two in the forward pass, and four in the backward pass.
+Finally, it also compares the time it takes to communicate with the time to compute.
+Data parallelism hides its communication with enough tokens per GPU, while tensor parallelism hides it only with a hidden size that's large for its degree.
+Chapter 18: Recap
+So, let's recap.
+Data parallelism cuts the batch, synchronizes gradients, and, with ZeRO, shards the model states.
+When the batch runs out of sequences, tensor parallelism cuts each layer's width, at the cost of all-reduces in every layer.
+Sequence parallelism further divides the parts untouched by tensor parallelism, while introducing no additional communication overhead.
+When a sequence outgrows a server, context parallelism cuts the tokens and passes keys and values around a ring.
+When the model outgrows a server, pipeline parallelism cuts the layers, at the cost of a bubble.
+And for mixture-of-experts models, expert parallelism cuts the experts and routes tokens all-to-all.
+Stack them by their price, with tensor innermost and data outermost, and sixteen thousand GPUs can train one model together.

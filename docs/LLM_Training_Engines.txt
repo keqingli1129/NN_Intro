@@ -1,0 +1,541 @@
+Chapter 1: Intro
+Give me 1 hour. I'll make LLM training engines click forever.
+If training on many GPUs has ever felt overwhelming, you're not alone. Every guide throws a wall of words at you.
+Data parallel, zero, FSDP, tensor parallel, pipeline parallel, [music] expert parallel, and a wall of flags like these.
+That's not your fault. Each of those words fixes one problem, and most guides hand you the fix before the problem.
+But it's actually simple. Training is one loop, forward, backward, step, and it has one [music] problem. It keeps 16
+bytes for every parameter. So an 8 billion parameter model needs about 128 GB. And an H100 [music] GPU holds 80.
+So we split the work across many GPUs, [music] and almost every word on that wall is a way to split something. the batch, the memory, each layer's matrix
+multiplies, [music] or the stack of layers. And every split makes the GPUs wait on each other.
+That's how MetaTrained Llama 3's biggest [music] model on 16,000 GPUs at once with four kinds of splits stacked together.
+Here's the plan. We'll learn 10 ideas and together they answer five questions.
+What does training keep in memory? And how do GPUs talk? How much fits on one GPU? What if every GPU takes its own
+slice of the data? What if the GPU split the work itself? And how do 16,000 GPUs work as one and keep working?
+Let's get started.
+Chapter 2: How an LLM Learns: 16 Bytes per Parameter
+Let's start with some background. And if you've trained a model before, this part is a quick refresher.
+What does training actually keep in memory?
+To answer that, let's see how a language model learns.
+Meet Sam. He runs a chatbot and his team trains the model behind it. It has 8 billion parameters built like Meta's 8
+billion parameter llama. So, we'll borrow its numbers.
+Don't worry about the word parameters are just the numbers inside the model that training adjusts. They're also called weights.
+A language model reads text as tokens.
+Small pieces of text each turned into a number. And its whole job is to predict the next token. Show it a question and
+it should predict one token at a time what comes next.
+And two more words will come up again and again. So let's pin them down.
+A sequence is one piece of text. The model trains on a row of tokens. for SAM, 8,192
+tokens long. And a batch is the group of sequences one training step learns from all at once. Say eight sequences about
+65,000 tokens. One training step means one batch in one update to the weights.
+To make a prediction, the tokens flow up through a stack of layers. Each layer is mostly matrix multiplications.
+the token's numbers times the layers weights. That trip up the stack is called the forward pass. At the top, the
+model gives every possible next token a probability.
+Each of those layers is a transformer layer. The design behind today's LLM with two parts. In attention, each token
+scores every token before it, then takes a mix of them, weighted by those scores.
+In the MLP or multi-layer perceptron, two big weight matrices with a simple curve called GU between them work on
+each token on its own. When we split the work, we'll cut the MLP by its matrices and attention by its heads.
+Then we check the prediction. If the right next token got a low probability, the loss is high. If it got a high one, the loss is low. Don't worry, the loss
+is just one number averaged over the whole batch that says how wrong the predictions were.
+Next comes the backward pass.
+Starting from the loss, it works back down the stack and finds for every weight which way to nudge it to make the loss smaller.
+That nudge is the weights gradient. one number for every weight.
+To do that, the backward pass needs what the forward pass computed on the way up.
+Every layers in between results, so the forward pass keeps them in memory until the backward pass is done with them.
+They're called activations, and they grow with every token you feed in.
+So, what's the difference between a weight and an activation?
+Take one layer. It multiplies every token's vector by a grid of learned numbers, the weight matrix.
+The weights are the model itself. Here, a grid of 4,096x 4,096 numbers, the same for every sentence you feed it, stored once.
+The activations are what flows through each token's vector going in and coming out. One row of 4,096 numbers per token,
+per layer, and different for every sentence.
+Feed the model twice as many tokens and the weights stay exactly the same size while the activations double. And training has to keep the activations
+because the backward pass needs each layer's input to work out how to change that layer's weights.
+Last, the optimizer takes a step. It nudges every weight along its gradient.
+The usual one atom keeps a little history. For every weight, it keeps two running averages. one of the recent
+gradients and one of their size. The jagged teal line is the raw gradient and the smooth violet line is its running average.
+That's how it takes steady steps when single gradients are noisy. Each step works on one batch in PyTorch.
+It's three lines forward to get the loss, backward to get the gradients, and one step of the optimizer.
+Then repeat a few hundred,000 times.
+That's the whole training loop. Here's the workbench we'll use for the rest of the video. On the left, the training steps code with the line that's running
+lit. In the middle, one GPU's memory drawn to scale. And the robot runs each line. On the right, two panels. The
+batch shows the pieces of text. This step learns from each strip one sequence. And the step clock shows where
+the time goes. forward in blue, backward in teal, and the optimizer step in violet.
+Run that loop enough times and the predictions get good.
+Say you ask a model, "What is a GPU?" before training. It answers with gibberish. After training, it answers,
+"A GPU is a chip that does many sums at once." Three lines of code repeated turned gibberish into an answer.
+Now let's count what that loop keeps in memory for each parameter. The weight itself is stored in a 16- bit format
+called BF16. So it takes two bytes. Its gradient takes two bytes too. Then
+there's a 32bit master copy of the weight because BF16 is two course to hold tiny updates and that takes four
+bytes. And Adam's two running averages take four bytes each. With the master copy, they form the optimizer state.
+That's 16 bytes per parameter.
+16 bytes doesn't sound like much. Now multiply for Sam's 8 billion parameters. That's about 128 GB before a single activation.
+And the activations come on top.
+For one 8,192 token piece of text, a rule of thumb from Nvidia's Megatron paper puts them
+at about 36 gigabytes for a model this shape. Since every layer keeps about 34 bytes for every number in every tokens
+vector, then there's the compute, the calculations themselves.
+An open AI paper, the one from our pre-training video, gives a rule of thumb for it. Training takes about six calculations per parameter per token.
+Two in the forward pass and four in the backward.
+Meta's model card says it's 8 billion parameter llama took 1.46 million GPU
+hours to train. On one GPU, that's about 167 years. Even Sam isn't that patient.
+So, the problem from the start has two sides, memory and compute. Here's the general form. The memory is 16 bytes
+times the parameters plus the activations and the compute is six times the parameters times the tokens.
+For Sam's model, both are far too much for one GPU. The key idea training is one loop and both its memory and its compute outgrow a single GPU.
+Chapter 3: GPUs, NVLink, InfiniBand and Collectives
+That's what training keeps. So where does all of it live? Let's look inside a GPU and then at how GPUs communicate with each other.
+A GPU is a chip with two parts that matter here. Its memory called HBM for
+high bandwidth memory holds the data. 80 GB on an H100, a common GPU for
+training. And its compute cores do the math. About 989 trillion BF-16
+calculations every second. NVIDIA's own page prints twice that because it counts a sparity trick. So, we have it.
+The link between them has a memory bandwidth of 3.35 tab a second. That's how fast data moves from HBM to the
+cores. Every number the cores use has to come through it like water through a pipe.
+If GPUs are new to you, our inference engines video builds this picture slowly, so it's worth watching first.
+In that video, a chatbot writes its answer one token at a time and each new token rereads every weight. So the cores wait on memory bandwidth.
+Training is different. It runs whole batches of tokens through each matrix at once. So every number that comes from HBM gets used many times and the cores stay busy.
+For once, they're not the ones waiting.
+So in training, the limits are somewhere else. How much fits in those 80 GB and how fast GPUs can communicate? And Sam's
+128 GB of state don't fit. They're 48 GB over. So, we need more GPUs and an
+interconnect, the links that carry data between them. Spreading one training loop over many GPUs is the job of a training engine.
+GPUs come in machines, usually eight to a machine. Inside a machine, they're wired together with NVLink, which moves
+about 900 GB a second in and out of each GPU, 450 each way.
+Machines are wired to each other with a network like Infiniband.
+In Llama 3's cluster, each GPU got 400 Gbits a second, which is 50 GB a second
+each way. That's n times slower than Envy Link. So GPUs inside one machine communicate fast and GPUs in different
+machines communicate slowly. Hold on to that because it decides where each kind of split can go and how do they communicate?
+Mostly they don't send things one to one. Instead all the GPUs call one operation together at once and a library
+from Nvidia called nickel moves the data. These group operations are called collectives.
+Think of a group call. It can't start until everyone has joined. The one you'll meet most is all reduce.
+Every GPU starts with its own list of numbers and every GPU ends up with the sum of everyone's lists. That's how GPUs
+that each worked on different data end up agreeing on one answer. How it does that comes later when data parallel
+needs it. Here's the full picture of collectives, each drawn on four GPUs.
+Broadcast copies one GPU's data to all of them. Reduce adds everyone's data onto one GPU. All reduce, as we saw,
+adds it onto every GPU. All gather gives every GPU every piece.
+Reduce scatter is all reduce cut in half. Every GPU ends up with the sum of just one piece. All to all lets every
+GPU send a different piece to every other and send and receive just past data from one GPU to the next.
+Don't worry about memorizing them. The ones we need come back when a split needs them.
+So, here's the picture to keep. Each GPU has 80 GB of HBM and a lot of compute.
+Eight GPUs share a machine and communicate fast. And machines share a network that's nine times slower. The
+key idea, GPUs work together through collectives, fast inside a machine and slow between machines.
+Chapter 4: Fit on One GPU: Mixed Precision and Activation Checkpointing
+That's the background.
+Now, the cheapest question first. How much can we fit on one GPU before we reach for a second one?
+Start with the activations. The in between results the forward pass keeps for the backward pass.
+For Sam's model, one 8,192 token sequence needs about 36 GB of them, more than twice the 16 GB of the weights themselves.
+And they grow with every sequence in the badge. Feed it four sequences at once, 4* 36 12, and the activations alone come
+to about 146 GB, nearly twice what the GPU holds.
+Sam tries it anyway and the run dies on its very first step with the error every PyTorch user learns to dread. CUDA out of memory.
+So, can anything squeeze Sam's model onto one GPU?
+Here's the full picture of tricks that need no second GPU. Mixed precision runs. The matrix multiplies in 16 bit
+numbers. Activation checkpointing keeps fewer activations and recomputes the rest. And gradient accumulation runs one big batch as several small ones.
+Beyond those three, CPU offloading moves the optimizer state into CPU memory, the computer's ordinary memory. Selective
+recomputation from NVIDIA recmp computes only the attention parts that are big to store and cheap to redo. and flash
+attention computes attention without ever storing the full table of scores between every pair of tokens.
+We'll walk the first three because every training engine uses them and see how far they get SAM.
+Let's start with mixed precision. It sounds almost too easy. Uh just use smaller numbers. A BF16 number takes two
+bytes instead of four. So activations stored in it take half the memory. and an H100's compute cores run BF-16 twice
+as fast as TF32, their fastest 32-bit format. But BF16 is coarse.
+Just above one, the next number it can store is 1.0078. Why?
+Don't worry, it's simple. A BF16 number keeps only eight significant bits. So near one, its numbers sit 0.0078 0078
+apart. Add a small update of 0.3 to 1. And the sum 1003
+falls between 1 and 1.78, much closer to 1, so it rounds back to
+one. That's rounding, not underflow. 0.3 on its own fits in BF16 just fine. It's
+lost only when it's added to a much bigger number.
+So watch what happens to a weight of one that gets a thousand small updates of 0.00003.
+In BF16, every update rounds away and the weight stays exactly one. In 32bit floats, it climbs to 1.3.
+A,000 updates in BF16 and the weight never moved.
+That's why training keeps two copies of every weight. The master copy is stored in 32bit floats and it's the real weight, the one the optimizer updates.
+The working copy is that same number downcast to BF-16, which just means rounded to the nearest BF-16 number, and
+it's what the forward and backward passes use at BF16 speed.
+Let's walk one step on our weight of one. The forward and backward passes use the BF-16 copy 1 and produce a gradient.
+Adam turns it into an update of 0.00003 and adds it to the master copy which becomes 1.003.
+Then the master is downcast to make the next steps BF16 copy and 1.00003 rounds back to one. So the working copy
+hasn't moved, but the master has and nothing is lost.
+Keep going. Every step, another 0.00003 lands in the master, and the BF-16 copy
+stays at one. After 14 steps, the master reaches 1.0042, past halfway to BF16's next number. So, the fresh copy jumps to 1.0078.
+The small updates pile up in the master, and the working copy catches up each time they add up to one BF16 step. After
+all thousand steps, both sit at about 1.3.
+So the master copy doesn't change the math. It keeps the part of each update that BF16 would have rounded away. Here
+it is a simplified pseudo code. Line two makes the fresh B-16 copy. Lines three and four run forward and backward in
+B16. And line five lets Adam update the 32-bit master.
+So why can the weights and gradients live in BF16 while the master copy and Adam's two averages need 32 bits?
+It isn't about which numbers matter more. It's about how long they live.
+The BF16 weights are a fresh copy every step and the gradients are used once by Adam and then thrown away. So their
+rounding is forgotten after a single step.
+The master copy and Adam's averages are running totals. Every step adds a tiny change to them for the whole run. Adam's
+second average, for example, keeps 0.999 of itself and adds just 1,000th of the new squared gradient. A change of about
+a tenth of a percent, smaller than BF16's gap.
+So, the rule is simple. Numbers used once can be coarse and numbers that keep a running total need 32 bits.
+So does mixed precision save memory on the training state with numbers half the size you'd expect. So
+let's count. Plain 32bit training keeps four bytes of weight, four of gradient, and eight of Adam, 16 in all. Mixed
+precision keeps two of weight, two of gradient, four for the master copy, and Adam's eight, which is 16 again. So, it
+speeds up the compute and halves the activations, but it doesn't save a single bite of the training state.
+The training state won't budge. So, now let's shrink the activations themselves. First, where do those 36 GB come from?
+Zoom into one layer. Its input is just each token's vector, 4,096
+numbers per token. But inside, the layer makes many in between results. The attention's queries, keys, and values,
+and the MLP's hidden layer three and a half times wider. Altogether, the inside of one layer keeps about 17 times as much as its input.
+Activation checkpointing makes a trade, and it sounds wasteful on purpose.
+During the forward pass, keep only each layer's input called its checkpoint and throw the in between results away.
+During the backward pass, when a layer needs them, run that layer's forward pass again from its saved input to rebuild them. Use them and throw them away again.
+Doing work twice to save memory. Let's see if it pays.
+Watch the memory. Without checkpointing, every layer's in between results pile up during the forward pass, layer by layer to about 36 GB.
+With it, each layer leaves only its small input behind. So, the forward pass ends at about 2 GB. Then, the backward
+pass walks back down the layers one at a time. Rebuild one layers in between results, use them, free them. Only one
+layers in between results ever exist at once.
+Look at the code. In the forward pass, each layer saves only its input. In the backward pass, each layer runs again
+from that input and then back propagates as usual.
+That's what PyTorch's checkpoint function does for you.
+Throwing activations away just bought back almost all of that memory. The cost is that every layer runs its forward pass twice.
+In compute, that's one extra forward pass per step. Two calculations per parameter per token on top of the six.
+So about a third more work.
+And gradient accumulation trades time for memory in the batch. The sequences one step learns from. If eight sequences
+don't fit at once, run them as four micro batches of two small slices of the batch that go through one after another.
+Add up their gradients and then take one step. The sum is exactly the big batch's gradient, but only two sequences
+activations are alive at a time. Why exactly? The batch's loss is an average over its eight sequences. So each
+microbatch counts for a quarter, and four quarters add up to the whole. That's different from checkpointing.
+Checkpointing shrinks each sequence's activations by recomputing them, while micro batches keep fewer sequences alive
+at once. The two stack and big runs use both.
+So why not always run one sequence at a time?
+Here's the trade-off. All eight at once needs eight sequences activations. About 292 GB, which no GPU holds.
+Running one at a time needs the least memory, about 36, and two at a time sits in between. The gradient comes out
+exactly the same in all three. What changes is how busy the GPU stays. Each micro batch is a separate forward and
+backward pass and a tiny one can leave the compute cores waiting the memory wall from our inference video.
+For long sequences like SAMs, one sequence already keeps the cores busy.
+So the cost is small. So you choose the batch for learning and the microbatch for the GPU, the biggest one that fits
+in memory. And if the whole batch fits at once, you don't need accumulation at all.
+Checkpointing and micro batches are two different cuts of the same activations. Don't worry, it's easier than it sounds.
+Picture them as a grid. One row for every sequence in the batch and one column for every layer. Checkpointing
+makes every cell smaller, keeping just each layer's input. Micro batches keep only a few rows alive at a time. They
+multiply. Eight sequences need about 292 gigabytes. Two at a time need about 73.
+And two at a time with checkpointing need only about four.
+And they work together inside every step. Each micro batch runs forward keeping only its checkpoints, then runs
+backward one layer at a time, rebuilding that layer's activations because computing a layer's gradients needs them, and then freeze them.
+And the gradients are something else entirely. One number per weight, the same size as the model, whatever the batch, and accumulation just keeps
+adding each microbatch's gradients into them.
+So let's squeeze Sam's model as hard as we can. B16 compute checkpointed activations and small micro batches. The
+activations shrink to about 2 GB, but the 128 GB of training state haven't
+moved and one GPU holds 80. Every trick applied and Sam's model still doesn't
+fit. And even if it all fit, the compute would still take 167 years.
+So here's the general form. Memory per GPU is the training state plus the activations.
+The one GPU tricks shrink the activations and speed up the compute. And the state needs more GPUs.
+Back on our sheet, we walked three of the six and the other three make a similar trade. More time or more compute
+for less memory. The key idea on one GPU, we trade extra compute for less memory, but 16 bytes per parameter don't shrink.
+Chapter 5: Data Parallel and the Ring All-Reduce
+That's one GPU and it isn't enough.
+Let's attack the time first. What if every GPU takes its own slice of the data?
+The simplest split is data parallel, and it does exactly what you'd guess. If one GPU is too slow, use more of them. For
+now, picture a model small enough to fit on one GPU, and we'll make SAM's fit once data parallel is clear. Every GPU
+gets a full copy of it, and each step's batch is cut into pieces. one per GPU, two of its eight sequences each. Then
+all the GPUs run the forward and backward pass on their own pieces all at once.
+But now there are four different gradients because each GPU saw different data. If each GPU stepped with its own,
+the four copies would drift apart and after a few steps, you'd have four different models.
+Sam wanted one chatbot, not four.
+So before the step the GPUs average their gradients and every copy takes one identical step and averaging four
+quarter batch gradients gives exactly the gradient of the whole batch for the reason we saw in gradient accumulation.
+Four equal quarters averaged make the whole that average is an all reduce then a divide by four.
+How do you add up gradients that live on four GPUs?
+the obvious way. Everyone sends theirs to GPU0. GPU0 adds them up and sends the
+sum back. That's a reduce, then a broadcast, two collectives from our sheet. So GPU0 receives three gradients
+and sends three back while the other GPUs mostly wait.
+Now picture a model of SAM size on 64 GPUs. Its gradients are 16 GB and GPU 0
+has to receive 63 copies through one network link. That's about 20 seconds of waiting every step. 63 GPUs are all waiting on one.
+The ring all reduce fixes that. And its trick is to put no GPU in charge. Let's take it slowly. Put the GPUs in a ring and cut each gradient into four chunks.
+In the first half, called reduce scatter. Each GPU sends one chunk to its neighbor on the right, a different chunk for each GPU.
+The neighbor adds in its own copy of that chunk and sends the sum on. After three moves, each GPU holds one chunk fully summed.
+In the second half, all gather. Those finished chunks travel on round the ring until every GPU has all four. And at
+every move, every GPU sends and receives at once. So no link sits idle. Nobody is in charge and nobody waits in line.
+Now let's count the bites. Don't worry, it's just counting moves. Each half takes n minus one moves and each move
+sends 1 nth of the gradient. So the two halves send two* n minus one overn time the gradient on four GPUs. That's 1 and
+a half gradients from each GPU just as the ultra scale playbook counts it. And that's not waste. The first half brings
+everyone's pieces in to be summed and the second half sends the sums back out.
+So about two gradients is the least any all reduce can send.
+So what happens as n grows? However many GPUs you have that stays under two gradients. So the time hardly grows.
+SAM's 16 GB gradient takes about 60 milliseconds on eight GPUs in one machine. Across 64 GPUs over Infiniband,
+it's about 630 milliseconds against 20 seconds the obvious way and barely more across a thousand. Passing chunks around
+a ring took it from 20 seconds to well under one.
+But every step still waits for that all reduce after backward.
+One more trick hides much of the all reduce behind the backward pass, and it's a sneaky one. Start sending before the gradients are all done.
+Remember what the backward pass does? It computes the gradients starting from the last layer and working down to the first. So, the last layer's gradients
+are ready long before the first layers are. PieTorch's data parallel wrapper called DDP packs the gradients into
+buckets. buffers of about 25 megabytes filled in the order the backward pass finishes them. In our small picture, say each layer's gradients fill one bucket.
+With four layers, layer 4's gradients finish first and fill bucket one. So, bucket 1's all reduce starts right away,
+while the backward pass is still working on layer 3. A bucket is full when its own gradients are ready, not when the
+whole backward pass is. By the time the backward pass reaches the first layer, most of the gradients are already on their way.
+Look at the code. When a gradient is ready, it goes into its bucket and a full bucket starts its all reduce without waiting.
+After the backward pass, DDP waits for every bucket, divides by the number of GPUs, and every GPU takes an identical step.
+The real file caps each bucket at about 25 megabytes. So Sam's model goes out in a couple of hundred of them.
+So here's the general form. N copies each on one nth of the batch and one all reduce of the gradients before every step.
+The compute on each GPU shrinks with n.
+Sam's 1.46 million GPU hours spread over 16,000 GPUs would take under four days
+instead of 167 years. And the all reduce stays under two gradients worth.
+On the collective sheet, all reduce gets its tick. The key idea data parallel splits the batch and one all reduce keeps every copy identical.
+Chapter 6: ZeRO and FSDP: Sharding the Training State
+That's data parallel. But look at what every GPU is holding. So the next question is does every copy have to be complete?
+Every GPU holds the whole training state. So four GPUs keep four identical copies of it. For Sam's model, each copy would be 128 GB on a GPU that holds 80.
+So plain data parallel can't even start training Sam's model.
+Sam launches it anyway and gets the error he met on one GPU four times over. CUDA out of memory.
+A Microsoft team noticed that waste in 2019.
+Every GPU keeps its own full copy of the weights, the gradients, and the optimizer state. And all the copies are identical.
+Why store every number four times?
+Their fix is called zero, short for zero redundancy optimizer.
+Cut each of those into n shards, which are just equal pieces, and give every GPU just one shard.
+The name is the whole idea zero redundancy. And here's the key. Zero is
+still data parallel. Each GPU still trains on its own slice of the batch and the GPUs still share their gradients.
+What changes is the memory. Instead of every GPU holding everything, each one owns just its share.
+Zero comes in three stages. Stage one shards the optimizer state, Adam's averages, and the master copy, which is
+12 of the 16 bytes. Stage two shards the gradients too, and stage three shards the weights as well. On four GPUs, that
+takes each one from 128 GB down to 56, then 44, then 32. Stage by stage, the copies melt away.
+Here's the paper's own figure for a 7.5 billion parameter model on 64 GPUs.
+120 GB per GPU without zero, then 31.4, then 16.6, and then 1.9.
+From 120 down to under two, just by not keeping copies, put Sam's model through those three
+tages, and stage three leaves each GPU just 2 GB of state.
+But stage three raises a question. If each GPU holds only a quarter of the weights, how does it run a layer?
+The GPUs rebuild each layer's full weights just in time. Right before the layer runs, they all gather its shards.
+They compute the layer and then throw the full weights away. Then the next layer gets gathered, run, and freed all
+the way up the model. So each GPU only ever holds its own quarter plus the one layer it's running.
+The backward pass does it again. All gather a layer's weights, compute its gradients, then reduce scatter them. So
+each GPU keeps only the summed gradient for its own shard. The layers below follow one at a time. Then each GPU updates just its own shard.
+Look at the code. This is how PyTorch does it in FSDP. short for fully sharded data parallel and it's a simplified version of the real fully shard.
+In the forward pass, each layer all gathers its shards, runs, and frees the full weights. In the backward pass, it
+gathers again, back propagates, and reduce scatters the gradients. And the optimizer steps on each GPU's own shard.
+On four GPUs, each one keeps a quarter of Sam's training state, 32 gigabytes instead of 128, plus one gathered layer at a time.
+Now Sam's model fits, and for the first time, his run actually starts.
+The downside is traffic. Data parallels all reduce makes two passes around the ring. A red scatter and an all gather.
+Stage three makes three. It all gathers the weights twice, once forward and once backward and reduce scatters the gradients once. That's about one and a
+half times the traffic of data parallel which is the zero paper zone count. So we pay half again the traffic for a quarter of the memory.
+Here's the full picture of sharding plain data parallel DDP shards nothing.
+Zero stages 1, two, and three shard more and more. And deep Microsoft's training library runs all three.
+PyTorch's FSDP is stage three built into PyTorch itself.
+Zero offload is the CPU offloading we met on one GPU. It moves the optimizer state out to CPU memory and hybrid
+sharding shards inside each machine but keeps copies across machines. So the frequent all gathers stay on fast NVLink.
+So here's the general form with NGPUs.
+Each one holds 16 bytes times the parameters divided by n plus one gathered layer at a time. The memory
+shrinks with n and the traffic grows to about one and a half all reduces on the collective sheet. All gather and
+reduce scatter get their ticks. The key idea zero and fdp keep data parallels
+split of the batch but each GPU holds only its own shard of the training state.
+Chapter 7: Tensor Parallel: Splitting Every Matrix
+That's zero in FSDP. And now Sam's model fits. But splitting the data has one
+limit left and it shows up at 16,000 GPUs.
+So the next question is what if the GPUs split the work itself?
+Why not just keep adding data parallel GPUs?
+Each one needs its own slice of the batch. So more GPUs means a bigger batch and that can't grow forever.
+past a certain size called the critical batch size, a bigger batch barely speeds up learning. Double it and the model
+still needs almost as many steps. So the extra GPU's work is mostly wasted.
+So big runs keep the batch fixed. Llama 3 used about 16 million tokens per step.
+2408 sequences spread over 16,384 GPUs. That's eight GPUs for every sequence.
+Say Sam tried that with data parallel alone. Each GPU's share would be about a thousand tokens. An eighth of 18,92
+token sequence. That's very little compute for all that communication.
+Every step, each GPU still has to send its whole 16 GB gradient. So, it spends most of the step waiting on the network.
+The GPUs are hungry.
+Instead of giving each GPU a thinner slice of the data, let a team of GPUs split the work.
+Llama 3 used teams of 128. Eight GPUs share each layer's math and 16 groups share the stack of layers.
+Each GPU then holds only its part of the model, so it has far less gradient to send. And the GPUs spend their time computing instead of waiting.
+The team's own messages are the new cost and the next few sections show how to keep them cheap.
+Wait, didn't FSDP already split the model? It's split where the weights are stored, not the work. Before each layer
+runs, every GPU gathers that layer's full weights and runs the whole layer on its own slice of the batch.
+Tensor and pipeline parallel split the work itself. Each GPU only ever computes its own part and a team of GPUs works on the same sequences together.
+So far, every GPU has done the whole model's work on its own slice of the data. Now, let's split the work itself.
+Then, several GPUs share one copy, so there are fewer copies and each one gets a bigger slice of the batch.
+There are two ways to do it. Llama 3's 8 and 16. Cut the matrix multiplies inside every layer or cut the stack of layers into pieces.
+Tensor parallel is the first.
+Tensor parallel sounds hard, but it's really just cutting two matrices.
+Take the MLP from the start of the video, a matrix multiply, a GU,
+then a second matrix multiply. Cut the first weight matrix by columns. Each GPU gets a quarter of the columns. So from
+the full input, it computes a quarter of the hidden features, the numbers between the two matrices, and applies GLU to just its quarter.
+No communication needed yet.
+Now cut the second matrix by rows to match. Each GPU multiplies its quarter of the hidden features by its quarter of
+the rows. That gives each GPU a partial output and the real output is the sum of all four. The top line adds up the first
+number from each GPU. So one all reduce adds them up.
+That's the picture from Nvidia's Megatron paper from 2019 which use this split to train language models with billions of parameters.
+Each GPU does a quarter of the compute and one all reduce puts the answer back together. exactly what the unsplit MLP computes.
+Attention splits even more naturally. It already runs as several small heads side by side, each with its own slice of the
+weights. So each GPU takes some of the heads.
+Sam's model has 32 heads. So on four GPUs, each takes eight. So every transformer layer does two all reduces
+in the forward pass. one after attention and one after the MLP and two more in the backward pass.
+Look at the code in Megatron Nvidia's training engine. The first layer is a column parallel linear. Each GPU
+multiplies by its own columns with no communication. The second is a row parallel linear.
+Each GPU multiplies by its own rows and an all reduce adds up the partial outputs. put a gel between them and
+that's the whole tensor parallel MLP.
+Now count the communication for Sam's model. It has 32 layers with two all reduces forward and two backward in
+each. So that's 128 all reduces every step. A lot of meetings for one training step.
+And that's the catch. These all reduces sit in the middle of every layer. and the next matrix multiply can't start until they finish.
+Each one carries the layer's whole output for every token about 67 megabytes for one of Sam's 8,192 token sequences.
+So which interconnect can carry all that communication inside one machine? Eight GPUs spend
+about 30 milliseconds a step on those all reduces against 125 milliseconds of compute.
+Stretch that split across two machines over infinaband and the compute per GPU halves to about 60 milliseconds. But the
+communication takes about 320 five times the compute.
+Across machines the GPUs would spend most of each step just waiting on the network. So tensor parallel stays inside
+one machine. Here's the full picture of splitting a layer.
+There are the column parallel and row parallel linear layers which we walked and attention split by heads and the
+embedding the table that turns each token into numbers and the output layer are split across the vocabulary. So no GPU holds the whole table.
+And sequence parallelism, also from NVIDIA, splits the pieces that are left, like the layer norms that rescale each
+token's numbers along the tokens, so their activations aren't copied on every GPU.
+These aren't rivals. Real runs use them together.
+So here's the general form. With TGPUs, every weight matrix is cut into T slices, and every row parallel layer ends in an all reduce.
+The weights in the compute per GPU shrink by t, but the all reduces sit in the middle of every layer. On the
+collective sheet, all reduce gets a second tick. The key idea, tensor parallel splits every matrix and it
+communicates so much that it stays inside one machine.
+Chapter 8: Pipeline Parallel: GPipe and 1F1B
+That's tensor parallel. So how do we split the work across machines over the slower infiniband?
+cut the stack instead.
+Pipeline parallel gives each GPU a few layers in a row called a stage. SAM's 32 layers on four GPUs make four stages of
+eight layers each. The first stage also holds the embedding and the last one holds the loss.
+Between stages, the only communication is handing activations forward and gradients back.
+That communication is cheap. Each handoff of activations to the next stage takes about 1.3 milliseconds over
+infiniband for one of Sam's sequences against about 320 for tensor parallels communication each step. That's why the
+pipeline is the split that crosses machines.
+But run one batch through and watch the timeline. Stage one works while the others wait.
+It hands off and stage two works while the others wait.
+The backward pass then runs back up through the stages one at a time. So each GPU sits idle 3/4 of the time. Four
+expensive GPUs and at any moment three of them are on a coffee break. That idle time is called the bubble.
+The fix is micro batches which we met in gradient accumulation and it's the oldest trick of any assembly line.
+Cut the batch into small pieces and feed them in one after another. While stage two works on the first piece, stage one
+already starts the second. That's Gpipe from Google. All the micro batches forward, then all of them backward.
+Does that pop the bubble? Let's watch.
+The bubble shrinks, but it never goes away because the pipeline still has to fill at the start and drain at the end.
+With P stages and M micro batches, the idle share is P minus1 over M + P minus
+one. With four stages and eight micro batches, that's 3 over 11, about 27%.
+More micro batches shrink it further.
+Four micro batches leave 43% of the time idle. 8 leave 27 and 16 leave 16. So,
+pipelines want lots of small micro batches.
+But Gpipe has a memory problem. Every microbatch's activations stay alive until its own backward pass. And the backward passes only start once all the
+forwards are done. So with eight micro batches, every stage holds all eight microbatches activations at once.
+One F1B short for one forward, one backward fixes that with nothing more than a change of order. After a short
+warm-up, each stage alternates, one forward, one backward. A microbatches backward starts as soon as it reaches
+the end, so its activations are freed early. The bubble doesn't change, but the first stage now holds at most four micro batches at once instead of eight.
+And the last stage holds just one.
+Look at the code. This is Megatron schedule simplified.
+Each stage first runs a few forwards to fill the pipeline, one for every stage after it. Then comes the steady state,
+one forward and one backward until the micro batches run out. Then the last backwards drain the pipeline.
+Here's the full picture of pipeline schedules.
+Gpipe runs all forwards, then all backwards.
+One F1B, which we walked, keeps G-pipes bubble, but uses less memory. and interled 1F1B from Nvidia gives each GPU
+several smaller stages so the pipeline fills faster and the bubble shrinks by that many times.
+Newer schedules shrink the bubble further.
+Zero bubble schedules split the backward pass in two and run the half that only computes weight gradients later inside
+the gaps. And Deepseek's dual pipe feeds micro batches in from both ends of the pipeline at once.
+So here's the general form. P stages and M micro batches leave an idle share of P minus one over M + P minus one.
+More micro batches shrink the bubble and one F1B holds at most P microbatches activations at once.
+On the collective sheet, send and receive get their tick.
+The key idea pipeline parallel splits the stack of layers, communicates very little, and pays for it in idle time.
+Chapter 9: Context Parallel and Expert Parallel
+Those are the classic splits. But two newer kinds of training push past all of them. Very long texts and mixtures of experts.
+Let's start with long texts. How long is long?
+In its last stage of training, Llama 3 read sequences of 131,072
+tokens. For Sam's model, at about 4.5 megabytes of activations per token, one sequence like that would need nearly 600 GB.
+That's one piece of text too big for seven H100 GPUs put together.
+Even checkpointed, just the layer inputs take about 34 on top of the weights in the training state. And every attention layer needs all of those tokens at once.
+Context parallel splits the sequence itself. Each GPU gets a slice of the tokens, say a quarter. Here's where each
+one cuts. Tensor parallel cuts the big matrices by heads and columns, and every GPU still sees every token.
+Sequence parallelism, its partner, cuts only the small pieces left between them by tokens.
+Context parallel cuts the whole layer by tokens. Attention included. The names don't help. Deep Speed calls its own
+tokens splitting attention sequence parallelism too. So look at what gets cut, not at the name. So Tensor Parallel
+shrinks the weights each GPU holds, which helps when the model is big.
+Context parallel shrinks the tokens each GPU holds, which helps when the sequence is long. Most of a layer works on each
+token on its own. So that part splits easily. The hard part is attention.
+Every token looks at all the tokens before it and those live on other GPUs.
+Ring attention solves it with a trick we already know, the ring. Each GPU keeps its own tokens where they are and passes
+the parts other tokens need for scoring and mixing, called keys and values, around the ring, one slice at a time.
+Each time a slice arrives, the GPU adds it into a running total of scores and mixes, so it never needs the whole
+sequence at once. Step by step, every slice of keys and values makes one full lap of the ring.
+But because each token only looks back, the GPU with the first slice only needs its own keys and values, while the GPU
+with the last slice needs all four. So, Llama 3 cuts each sequence into twice as many chunks as GPUs and gives each GPU
+one chunk from the start and one from the end. So, every GPU gets an even share.
+Now, let's look at mixtures of experts where the problem is sheer size.
+Deepseek VC3 has 671 billion parameters, but each token uses only 37 billion of
+them. In every mixture of experts layer, a small router sends each token to eight of 256 experts where each expert is a
+small MLP of its own. But all 671 billion still have to live somewhere. At
+our 16 bytes each, that's about 10.7 tab of training state. So no GPU can hold every expert.
+Expert parallel puts different experts on different GPUs and sends each token to its expert instead of gathering all
+256 experts onto every GPU the way zero would that needs another collective from our
+sheet all to all. Every GPU sends each of its tokens to the GPU that holds that tokens expert. The experts run and a
+second all to all sends the results home.
+Say four GPUs hold one expert each and each starts with 128 tokens. One all to
+all sends them out and one brings them back. But look at the loads. The router might send the experts 95, 131, 163, and 123 tokens.
+Routers have favorites. real mixture of experts training works hard to keep the router balanced or one GPU becomes everyone's bottleneck.
+So here's the full picture of everything training holds with every split on it.
+Data parallel splits the batch and zero and FSDP split the training state.
+Tensor parallel splits each matrix and pipeline parallel splits the stack of layers. And the two newest context and
+expert parallel split the sequence and the experts.
+And each split has its own kind of communication. An all reduce for data parallel. All gather and reduce scatter
+for sharding. An all reduce inside every layer for tensor parallel. Send and receive between pipeline stages. Keys
+and values passed around a ring for context parallel. and all to all for the experts.
+So here's the general form. Every split cuts one dimension of the work, the batch, the state, a matrix, the layers,
+the tokens or the experts and pays for it with its own collective.
+The key idea, there are six things to split and each split brings its own kind of waiting.
+Chapter 10: The Device Mesh and MFU
+That's every split. The last question, how do we put them together on a real cluster? And how do we know if it's any good?
+Remember the two interconnects envy link inside a machine and eat infiniband between machines nine times slower.
+Now let's rank the splits by how often they communicate and see why tensor parallel talks the most. Each GPU
+holds only part of every matrix. So after the attention and after the MLP, the GPUs must add up their partial
+results for every token in the forward pass and again in the backward pass. That's every layer, every token.
+Expert parallel is close behind. In every expert layer, each token travels to the GPU that holds its expert and then back again.
+Context parallel talks in every attention layer as the keys and values pass around the ring.
+Pipeline parallel talks far less only at the border between stages once per micro batch when one stage hands its activations to the next.
+And data parallel talks just once per step to share the gradients.
+But why does data parallel have to talk at all? Each team trained on different sequences, so each computed a different
+gradient. If each stepped on its own, the copies would drift apart into different models.
+Averaging the gradients once per step gives every team the same gradient, the one the whole batch would give. So every copy takes the same step and stays identical.
+So here's the whole picture. The splits that cut inside a layer talk on every layer, so they get the fastest links.
+Starting with tensor parallel on NVL link inside one machine. The splits that cut between layers or between sequences
+talk far less often so they can cross the slower network.
+To put that into practice, arrange the GPUs as a grid called a device mesh with one axis for each split. Tensor parallel
+innermost inside each machine, then context, then pipeline and data parallel outermost across everything.
+That's exactly what Meta did.
+Llama 3's paper gives the order, tensor, context, pipeline, data, and the reason.
+The innermost split needs the most bandwidth, so it stays inside one machine.
+Its table shows the setup for the 405 billion parameter model on 8,192 GPUs. tensor parallel 8, pipeline parallel 16, and data parallel 64.
+Those first two numbers match two of the flags from the wall at the start. Its other setups shift the mix.
+On 16,384 GPUs, data parallel doubles to 128. For
+the long 131,072 token stage, context parallel goes up to 16 while data parallel drops to 8. Their
+data parallel is FSDP and it can sit on the outermost axis over infiniband because it fetches each layer's shards ahead of time.
+And not everyone uses every split.
+Deepseek train V3 with pipeline 16 expert parallel 64 and zero stage one and no tensor parallel at all.
+How good is a setup? The usual score is MFU model flops utilization and flops just means calculations.
+It's the flops the model really needs per second divided by the GPU's peak.
+How much of their top speed goes into useful work?
+Llama 3's table reports 430 trillion calculations per GPU per second on 8,192
+GPUs. Divide by the H100's 989 and that's 43% which is what the paper prints.
+That sounds low but it's normal.
+Google's Palm paper which defined MFU reported 46.2% for Palm and 21.3% for GPD3.
+So even the team that invented the score didn't reach half.
+So where does the rest go? Mostly to the waiting we've met. All reduces that don't hide pipeline bubbles and GPUs
+waiting on the slowest one. Even recomputed activations count against it because MFU only counts the model's six
+calculations per parameter per token, not the extra forward pass.
+Look at the code. This is how PyTorch's Torch Titan applies the splits to a llama simplified. It builds the mesh and cuts the model into pipeline stages.
+Then for each stage, it applies tensor parallel on the innermost axis. Then activation checkpointing. then compiles
+it which fuses small steps into faster GPU code and last it wraps it in FSDP on the data parallel axis.
+So here's the general form. The number of GPUs is the product of the splits tensor time context time pipeline time
+data laid out from the fastest interconnect to the slowest and scored by MFU.
+The key idea, put the split that communicates most on the fastest interconnect. Then measure how much of the peak you keep.
+That's the mesh. One last problem only shows up at scale. What happens when one GPU breaks?
+Every GPU in the mesh waits on others.
+So when one GPU dies, every collective it belongs to hangs and the whole job stops.
+Say Sam tries a small run on four GPUs and one dies at step 27. The other three sit stuck in the all Reddus waiting for
+a partner that's gone and the whole run fails. At Llama 3's scale, this isn't rare.
+In a 54-day stretch of training, Meta counted 466 interruptions, and 419 of
+them were unexpected, about one every 3 hours.
+At this scale, a broken GPU isn't an emergency. It's just a normal Tuesday.
+The top cause was faulty GPUs, 148 of them, which the paper puts at 30.1%.
+Next came the GPU's HBM72 at 17.2%.
+The fix is old and simple, and it's called a checkpoint. This isn't activation checkpointing.
+Every so often, we save the weights and the optimizer state to storage. When something breaks, swap out the broken machine, load the latest checkpoint, and
+carry on. Say we save one every 10 steps. Then the crash at step 27 costs only the seven steps since step 20.
+Seven steps lost instead of the whole run. The trade is how often to save.
+Checkpoint two rarely, and every crash throws away hours of work. Checkpoint too often and you spend your time
+saving. The best spacing sits in between where their total is lowest.
+Llama 3's biggest model has about 6 tab to save each time. Its weights and its optimizer state, everything but the gradients.
+With all of this, Meta kept training more than 90% of the time. All those surprise failures and the run kept going.
+Scale brings stranger problems, too.
+Meta saw throughput swing by 1 to 2% over each day because the GPUs ran slower in the midday heat. And when all
+the GPUs pause at once, say for a checkpoint, the data center's power draw swings by tens of megaww enough to strain the power grid.
+So here's the general form. A training engine saves checkpoints, spots the broken machine, swaps it out, restarts
+from the last checkpoint, and loses only the steps since then. The key idea at 16,000 GPUs, failure is normal, so the engine is built to restart.
+That's every piece. Let's put the whole engine on one picture. One training step from start to finish.
+A step starts with a batch cut across the data parallel groups. Inside each group, micro batches flow through the pipeline stages.
+Inside each stage, the GPUs of one machine split every matrix.
+FSDP gathers each layer's weights just in time. The backward pass reduce scatters the gradients. Every GPU
+updates its own shard. And every so often, a checkpoint is saved.
+So, who built what? Nvidia's Megatron brought Tensor Parallel and the interled pipeline schedule. Microsoft's Deep
+Speed brought zero. And PyTorch built DDP and then FSDP into PyTorch itself, while Torch Titan stacks all of the splits for llama style models.
+Today, they borrow from each other.
+Megatron has a distributed optimizer that shards the optimizer state the way Zero does. And Llama 3 ran its data parallel as FSDP.
+So pick Megatron for the biggest runs on Nvidia GPUs, Deep Speed for its many zero and offloading options, and FSDP
+with Torch Titan to stay in plain PyTorch. Now LLM training engines click.
+
