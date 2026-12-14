@@ -33,6 +33,12 @@ def sigmoid(z):
     return e / (1 + e)                          # same value, rewritten (multiply top and bottom by e^z)
 
 
+def log_sigmoid(z):
+    """log(sigmoid(z)) computed directly: sigmoid is softmax([z, 0])[0], so this is log_softmax for two classes. Never takes log(0)."""
+    shift = min(z, 0)                           # z - max(z, 0): the same "subtract the biggest" trick as log_softmax
+    return shift - math.log1p(math.exp(-abs(z)))  # e^-|z| is in (0, 1], so no overflow; log1p keeps tiny values accurate
+
+
 def cross_entropy(p_correct):
     """Surprise: negative natural log of the probability assigned to the right answer."""
     return -math.log(p_correct)
@@ -106,3 +112,25 @@ try:
 except ValueError as err:
     print(f"  -log(softmax) fails: {err}")
 print(f"  -log_softmax       = {-log_softmax(extreme)[0]:.1f}  (finite, correct, and still has a gradient)")
+
+# ---------------------------------------------------------------------------
+# Log of sigmoid: the two-class version of the same idea.
+#     sigmoid(z) = e^z / (e^z + e^0) = softmax([z, 0])[0]
+#     log_sigmoid(z) = min(z, 0) - log(1 + e^-|z|)
+# This is why PyTorch's BCEWithLogitsLoss takes raw logits instead of probabilities.
+# ---------------------------------------------------------------------------
+print("\nlog(sigmoid) vs log_sigmoid vs log_softmax([z, 0])[0]:")
+for z in [2.0, -2.0, -30.0]:
+    a = math.log(sigmoid(z))                    # the naive way: probability first, then log
+    b = log_sigmoid(z)                          # the direct way
+    c = log_softmax([z, 0.0])[0]                # same thing, as a two-class softmax
+    print(f"  z = {z:+6.1f}: log(sigmoid) {a:+.4f}   log_sigmoid {b:+.4f}   log_softmax {c:+.4f}")
+
+z = -1000.0                                     # model is absurdly sure the answer is "no", but it's "yes"
+print(f"\nExtreme logit z = {z:.0f}, correct label is 1:")
+print(f"  sigmoid gives p = {sigmoid(z)}  (e^-1000 underflows to exactly 0)")
+try:
+    cross_entropy(sigmoid(z))                   # -log(0) -> math domain error
+except ValueError as err:
+    print(f"  -log(sigmoid) fails: {err}")
+print(f"  -log_sigmoid       = {-log_sigmoid(z):.1f}  (finite and correct)")
