@@ -9,6 +9,16 @@ Every other token's probability is ignored in the formula (but softmax ties them
 """
 
 import math
+from pathlib import Path  # OS-independent file paths, for saving the plot
+
+import matplotlib  # plotting library (already installed, see lesson 01)
+
+matplotlib.use("Agg")                           # "Agg" = draw to image files instead of opening a window
+import matplotlib.pyplot as plt  # the plotting interface (plt.plot, plt.savefig, ...)
+import numpy as np  # numerical arrays, used here only to draw smooth curves
+
+PLOTS = Path(__file__).parent / "plots"         # folder next to this script where images are saved
+PLOTS.mkdir(exist_ok=True)                      # create it if it doesn't already exist
 
 
 def softmax(scores):
@@ -134,3 +144,48 @@ try:
 except ValueError as err:
     print(f"  -log(sigmoid) fails: {err}")
 print(f"  -log_sigmoid       = {-log_sigmoid(z):.1f}  (finite and correct)")
+
+# ---------------------------------------------------------------------------
+# Picture it: sigmoid and log-sigmoid side by side.
+# Left : sigmoid squashes any logit into (0, 1); z = 0 means 50/50.
+# Right: log_sigmoid hugs the line y = z for very negative z and y = 0 for positive z,
+#        exactly the two pieces min(z, 0) - log(1 + e^-|z|) is built from.
+# Two panels, not one chart with two y-axes: the curves live on very different scales.
+# ---------------------------------------------------------------------------
+BLUE, GRAY, INK = "#257de0", "#666666", "#191919"  # curve color, reference lines, text
+zs = np.linspace(-8, 8, 401)                    # 401 evenly spaced logits from -8 to 8
+sig = [sigmoid(float(z)) for z in zs]           # our own sigmoid, one logit at a time
+log_sig = [log_sigmoid(float(z)) for z in zs]   # our own log_sigmoid, same logits
+
+fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(9, 3.6))  # one row, two panels
+
+ax1.axhline(0.5, color=GRAY, lw=0.8, ls="--")   # the 50% line
+ax1.axvline(0, color=GRAY, lw=0.8, ls="--")     # z = 0
+ax1.plot(zs, sig, color=BLUE, lw=2)             # the S-curve itself
+ax1.plot([0], [0.5], "o", color=BLUE, ms=7)     # mark sigmoid(0) = 0.5
+ax1.annotate("σ(0) = 0.5", (0, 0.5), xytext=(0.6, 0.38), color=INK, fontsize=9)
+ax1.set_title("sigmoid(z) = 1 / (1 + e^-z)", color=INK, fontsize=11)
+ax1.set_xlabel("logit z", color=GRAY)
+ax1.set_ylabel("probability", color=GRAY)
+ax1.set_ylim(-0.05, 1.05)
+
+ax2.plot(zs, zs, color=GRAY, lw=0.8, ls="--")   # asymptote y = z (very negative z)
+ax2.axhline(0, color=GRAY, lw=0.8, ls="--")     # asymptote y = 0 (very positive z)
+ax2.plot(zs, log_sig, color=BLUE, lw=2)         # the log-sigmoid curve
+ax2.annotate("y = z", (-6.5, -6.5), xytext=(-6.2, -7.6), color=GRAY, fontsize=9)
+ax2.annotate("y = 0", (5, 0), xytext=(5, 0.35), color=GRAY, fontsize=9)
+ax2.set_title("log_sigmoid(z) = min(z, 0) − log(1 + e^-|z|)", color=INK, fontsize=11)
+ax2.set_xlabel("logit z", color=GRAY)
+ax2.set_ylabel("log-probability", color=GRAY)
+ax2.set_ylim(-8.5, 1)
+
+for ax in (ax1, ax2):
+    ax.grid(color="#e6e6e6", lw=0.6)            # faint grid so it stays in the background
+    ax.tick_params(colors=GRAY, labelsize=8)    # quiet tick labels
+    for side in ("top", "right"):
+        ax.spines[side].set_visible(False)      # drop the box edges we don't need
+
+fig.tight_layout()                              # stop titles and labels overlapping
+fig.savefig(PLOTS / "11_sigmoid.png", dpi=120)  # write the image to disk
+plt.close(fig)                                  # free the figure's memory
+print(f"\nSaved {PLOTS / '11_sigmoid.png'}")
